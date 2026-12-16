@@ -2,6 +2,8 @@
 
 A sign owns one physical panel and a single relay association. It does not evaluate templates or contain the guest QR encoder. It needs a small local facility for enrollment, diagnostics and maintenance screens. Use ESP-IDF with Rust std, NimBLE and versioned NVS settings.
 
+Follow the [firmware requirements](../AGENTS.md#firmware-requirements) for the application and its Cargo build.
+
 ## Lifecycle
 
 - **Unpaired.** Show an enrollment screen with the device ID. Discover only relays in explicit enrollment mode. Confirm the selected pairing physically. Persist association only through the [approval flow](https://github.com/sjm42/hopaganda-proto/blob/master/docs/enrollment.md). In managed mode wait for central acceptance. On rejection forget the relay.
