@@ -1,0 +1,24 @@
+# reTerminal E1002
+
+**Vendor reference, awaiting local validation.** The [E1002 guide](https://wiki.seeedstudio.com/getting_started_with_reterminal_e1002/) identifies an ESP32-S3, 32 MB flash, 8 MB PSRAM, a 7.3-inch 800 × 480 Spectra 6 colour panel and a 2,000 mAh battery. Target `xtensa-esp32s3-espidf`. There is no partial refresh on this model. See [model comparison](https://wiki.seeedstudio.com/reterminal_e10xx_main_page/).
+
+| Function | Starting point |
+|---|---|
+| Panel SPI | Clock GPIO7, MOSI GPIO9. The Seeed ESPHome preset is `Seeed-reTerminal-E1002`. |
+| Panel control | Candidate CS GPIO10, DC GPIO11, reset GPIO12, BUSY GPIO13 active low. Verify pin definitions, rail sequencing, BUSY polarity and colour LUT against the actual E1002 revision before driving. |
+| User buttons | Active low. Green/right GPIO3, middle GPIO4, left GPIO5. |
+| Feedback | Inverted LED on GPIO6 and buzzer on GPIO45 |
+| I²C | SDA GPIO19, SCL GPIO20. Do not copy the relay's USB pin assumptions. |
+| Serial | Check actual USB enumeration. Seeed examples log over RX GPIO44 and TX GPIO43 at 115200. |
+
+Use [Seeed's peripheral cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_with_arduino_peripherals/), [E1002 ESPHome example](https://wiki.seeedstudio.com/reterminal_e10xx_with_esphome/) and [panel cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_with_arduino/). Keep model-specific command tables, power control, packing and BUSY completion checks in the display driver. Confirm sources and license terms before adapting any third-party implementation.
+
+## Bring-up order
+
+1. On a designated board confirm factory operation, USB device, chip and flash size. Before replacement, preserve a private full backup of at least one sign. Only for a confirmed 32 MiB unit use `espflash read-flash --port "$ESPFLASH_PORT" --chip esp32s3 0x0 0x2000000 factory.bin` outside the repositories. Verify size and duplicate read. Vendor demo firmware is not a substitute for a device snapshot.
+2. Validate buttons, timing, power detection and sleep/wake before measuring current. Record internal heap and PSRAM. Avoid unnecessary disassembly.
+3. Verify a six-colour fixture, physical corner labels, orientation, full refresh completion and panel shutdown. Measure BUSY rather than sleeping a hard-coded duration. Vendor figures vary between [15–20 seconds](https://wiki.seeedstudio.com/reterminal_e10xx_main_page/) and [25–30 seconds](https://www.seeedstudio.com/reTerminal-E1002-p-6533.html).
+4. Exercise a stored zlib fixture, corrupt data, cold recovery and an interrupted transfer. Then pair with a real relay and compare all rotations with Linux previews. Test QR scans at intended viewing distance.
+5. Reserve rollback-capable application storage and a separate frame area. Set exact offsets after measuring the image and worst-case compressed frame, including storage during replacement.
+
+Record board revision, firmware commit, ambient conditions, supply, test method and observed results. No measured sleep current, external power signal or transfer speed has been established.
