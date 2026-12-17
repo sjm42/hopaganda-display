@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- ESP-IDF v6.1.1 with picolibc (`--cfg espidf_picolibc`), `esp-idf-sys` 0.39, `esp-idf-svc` 0.54, `sha2` 0.11.
 - First Rust firmware for the E1002, not yet verified on hardware. ED2208-GCA driver with BUSY-confirmed full refresh,
   and a durable two-slot store for verified zlib frames.
 - Wake policy that distinguishes power-up, reset, abnormal reset, timer and button. Button gestures, LED and buzzer

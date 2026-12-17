@@ -7,8 +7,8 @@ is open until it is recorded with a board revision, firmware commit and observat
 
 The build needs the espup `esp` toolchain, `ldproxy`, `espflash` 4.x, and sibling `hopaganda-proto` and
 `hopaganda-render` checkouts. `rust-toolchain.toml` and `.cargo/config.toml` select the toolchain and the
-`xtensa-esp32s3-espidf` target, so plain `cargo build` builds the firmware. Embuild downloads ESP-IDF v6.1 into
-`.embuild/` on first use. `cargo build --release` builds the size-optimized image, which needs about 1.6 MB of a
+`xtensa-esp32s3-espidf` target, so plain `cargo build` builds the firmware. Embuild downloads ESP-IDF v6.1.1 into
+`.embuild/` on first use. `cargo build --release` builds the size-optimized image, which needs about 1.8 MB of a
 6 MiB application slot.
 
 Host tests cover the frame store, API, wake policy, panel colour translation and local screens:
