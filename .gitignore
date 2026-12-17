@@ -45,3 +45,10 @@ rustc-ice-*.txt
 *.bin.*
 *.backup
 *.backup.*
+
+/build/
+/sdkconfig
+/sdkconfig.old
+/managed_components/
+
+/.embuild/

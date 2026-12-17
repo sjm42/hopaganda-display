@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: MIT
+//! E1002 sign firmware. The portable core owns settings, the durable record, frame slots, the maintenance API and
+//! wake decisions. The device layer owns the panel, buttons, sleep, NVS, the frame partition and maintenance Wi-Fi.
+mod api;
+#[cfg(target_os = "espidf")]
+mod device;
+pub mod panel;
+pub mod policy;
+pub mod screens;
+mod settings;
+
+pub use api::{Action, Request, Response, ota_allowed};
+#[cfg(target_os = "espidf")]
+pub use device::run;
+pub use settings::{PowerMode, Settings};
+
+use hopaganda_proto::DeviceId;
+use hopaganda_render::Frame;
+use policy::Reason;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const MODEL: &str = "reTerminal E1002";
+pub const MAX_ARCHIVE: usize = 16 * 1024;
+/// Largest accepted zlib stream. Six-colour 800 × 480 stored without compression is about 192 KB.
+pub const MAX_STREAM: usize = 256 * 1024;
+/// Each of the two frame slots in the `frames` partition.
+pub const SLOT_BYTES: usize = 512 * 1024;
+const SCHEMA: u16 = 1;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Error {
+    Malformed,
+    TooLarge,
+    Settings,
+    Storage,
+    Integrity,
+    Version,
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Busy,
+    Unsupported,
+    /// The frame stream or its fingerprint failed verification.
+    Frame,
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<serde_json::Error> for Error {
+    fn from(_: serde_json::Error) -> Self {
+        Error::Malformed
+    }
+}
+
+/// The durable record. A failed replacement must leave the previous committed bytes readable.
+pub trait Store {
+    fn replace(&mut self, data: &[u8]) -> Result<()>;
+}
+
+/// Two raw frame slots. Writing a slot never touches the other one.
+pub trait Slots {
+    fn write(&mut self, slot: u8, data: &[u8]) -> Result<()>;
+    fn read(&self, slot: u8, len: usize) -> Result<Vec<u8>>;
+}
+
+/// The verified compressed frame in a slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stored {
+    pub slot: u8,
+    pub bytes: u32,
+    pub fingerprint: [u8; 32],
+    pub revision: u64,
+}
+
+/// What the panel last finished showing from the stored frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Applied {
+    pub fingerprint: [u8; 32],
+    pub revision: u64,
+    pub reason: String,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    schema: u16,
+    model: String,
+    device: String,
+    firmware: String,
+    settings: Settings,
+    frame: Option<Stored>,
+    applied: Option<Applied>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Archive {
+    state: Snapshot,
+    sha256: [u8; 32],
+}
+
+/// Frame parameters sent beside the stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Upload {
+    pub format: u8,
+    pub width: u16,
+    pub height: u16,
+    pub fingerprint: Option<[u8; 32]>,
+    pub revision: u64,
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+pub struct Display<S, F> {
+    store: S,
+    slots: F,
+    id: DeviceId,
+    state: Snapshot,
+    events: VecDeque<(u64, &'static str)>,
+    /// The stored frame failed verification since boot. Request a complete frame irrespective of revision.
+    pub corrupt: bool,
+}
+
+impl<S: Store, F: Slots> Display<S, F> {
+    pub fn open(id: DeviceId, store: S, slots: F, record: Option<&[u8]>) -> Result<Self> {
+        let state = Snapshot {
+            schema: SCHEMA,
+            model: MODEL.into(),
+            device: id.to_string(),
+            firmware: VERSION.into(),
+            settings: Settings::default(),
+            frame: None,
+            applied: None,
+        };
+        let mut display = Self {
+            store,
+            slots,
+            id,
+            state,
+            events: VecDeque::new(),
+            corrupt: false,
+        };
+        if let Some(bytes) = record {
+            display.state = display.verify(bytes)?;
+        }
+        display.event(0, "Boot");
+        Ok(display)
+    }
+
+    pub fn id(&self) -> DeviceId {
+        self.id
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.state.settings
+    }
+
+    pub fn stored(&self) -> Option<&Stored> {
+        self.state.frame.as_ref()
+    }
+
+    pub fn applied_state(&self) -> Option<&Applied> {
+        self.state.applied.as_ref()
+    }
+
+    pub fn event(&mut self, uptime: u64, detail: &'static str) {
+        if self.events.len() == 64 {
+            self.events.pop_front();
+        }
+        self.events.push_back((uptime, detail));
+    }
+
+    fn record(&self, state: &Snapshot) -> Result<Vec<u8>> {
+        let sha256 = digest(&serde_json::to_vec(state)?);
+        let bytes = serde_json::to_vec(&Archive {
+            state: state.clone(),
+            sha256,
+        })?;
+        if bytes.len() > MAX_ARCHIVE {
+            return Err(Error::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    fn verify(&self, data: &[u8]) -> Result<Snapshot> {
+        if data.len() > MAX_ARCHIVE {
+            return Err(Error::TooLarge);
+        }
+        let Archive { state, sha256 } = serde_json::from_slice(data)?;
+        if digest(&serde_json::to_vec(&state)?) != sha256 {
+            return Err(Error::Integrity);
+        }
+        if state.schema != SCHEMA
+            || state.model != MODEL
+            || state.device != self.id.to_string()
+            || !ota_allowed(&state.firmware, &state.firmware)
+        {
+            return Err(Error::Version);
+        }
+        state.settings.validate()?;
+        if state
+            .frame
+            .as_ref()
+            .is_some_and(|f| f.slot > 1 || f.bytes == 0 || f.bytes as usize > MAX_STREAM || f.revision == 0)
+        {
+            return Err(Error::Integrity);
+        }
+        Ok(state)
+    }
+
+    fn commit(&mut self, mut next: Snapshot) -> Result<()> {
+        if next == self.state {
+            return Ok(());
+        }
+        next.firmware = VERSION.into();
+        let data = self.record(&next)?;
+        self.store.replace(&data)?;
+        self.state = next;
+        Ok(())
+    }
+
+    /// Read and verify the stored frame. A failure marks the frame corrupt; the caller shows a local screen.
+    pub fn content(&mut self, uptime: u64) -> Result<Option<Frame>> {
+        let Some(stored) = self.state.frame.clone() else {
+            return Ok(None);
+        };
+        let verified = self.slots.read(stored.slot, stored.bytes as usize).and_then(|stream| {
+            Frame::decompress(
+                panel::FORMAT,
+                panel::WIDTH,
+                panel::HEIGHT,
+                &stream,
+                Some(&stored.fingerprint),
+            )
+            .map_err(|_| Error::Frame)
+        });
+        match verified {
+            Ok(frame) => {
+                self.corrupt = false;
+                Ok(Some(frame))
+            }
+            Err(error) => {
+                if !self.corrupt {
+                    self.event(uptime, "Stored image invalid");
+                }
+                self.corrupt = true;
+                Err(error)
+            }
+        }
+    }
+
+    /// Verify a complete stream, then store it durably in the inactive slot. Returns the frame and whether the
+    /// stored pixels changed. An interrupted or invalid upload leaves the previous frame and record intact.
+    pub fn accept(&mut self, stream: &[u8], upload: Upload, uptime: u64) -> Result<(Frame, bool)> {
+        if stream.len() > MAX_STREAM {
+            return Err(Error::TooLarge);
+        }
+        if (upload.format, upload.width, upload.height) != (panel::FORMAT.id(), panel::WIDTH, panel::HEIGHT) {
+            return Err(Error::Unsupported);
+        }
+        let frame = Frame::decompress(
+            panel::FORMAT,
+            panel::WIDTH,
+            panel::HEIGHT,
+            stream,
+            upload.fingerprint.as_ref(),
+        )
+        .map_err(|_| Error::Frame)?;
+        let fingerprint = frame.fingerprint();
+        let current = self.state.frame.clone();
+        // Equal pixels at a new revision update the revision without rewriting the slot.
+        if let Some(stored) = &current
+            && stored.fingerprint == fingerprint
+            && !self.corrupt
+        {
+            let mut next = self.state.clone();
+            if let Some(f) = next.frame.as_mut() {
+                f.revision = upload.revision.max(stored.revision);
+            }
+            self.commit(next)?;
+            return Ok((frame, false));
+        }
+        let slot = current.as_ref().map_or(0, |s| 1 - s.slot);
+        self.slots.write(slot, stream)?;
+        if self.slots.read(slot, stream.len())? != stream {
+            self.event(uptime, "Frame write verify failed");
+            return Err(Error::Storage);
+        }
+        let revision = if upload.revision == 0 {
+            current.as_ref().map_or(1, |s| s.revision.saturating_add(1))
+        } else {
+            upload.revision
+        };
+        let mut next = self.state.clone();
+        next.frame = Some(Stored {
+            slot,
+            bytes: stream.len() as u32,
+            fingerprint,
+            revision,
+        });
+        self.commit(next)?;
+        self.corrupt = false;
+        self.event(uptime, "Frame stored");
+        Ok((frame, true))
+    }
+
+    /// Record a completed physical refresh of the stored frame. Writes flash only when the state changes.
+    pub fn applied(&mut self, fingerprint: [u8; 32], reason: Reason) -> Result<()> {
+        let Some(stored) = &self.state.frame else { return Ok(()) };
+        if stored.fingerprint != fingerprint {
+            return Ok(());
+        }
+        let applied = Applied {
+            fingerprint,
+            revision: stored.revision,
+            reason: serde_json::to_value(reason)?.as_str().unwrap_or("unknown").to_owned(),
+        };
+        if self
+            .state
+            .applied
+            .as_ref()
+            .is_some_and(|a| a.fingerprint == applied.fingerprint && a.revision == applied.revision)
+        {
+            return Ok(());
+        }
+        let mut next = self.state.clone();
+        next.applied = Some(applied);
+        self.commit(next)
+    }
+
+    /// Diagnostic text for the local screen. No secrets.
+    pub fn diagnostics(&self, extra: &[String]) -> Vec<String> {
+        let mut lines = vec![format!("ID {}", self.id), format!("Firmware {VERSION}")];
+        lines.extend(extra.iter().cloned());
+        match (&self.state.frame, self.corrupt) {
+            (_, true) => lines.push("Image: invalid, needs resend".into()),
+            (Some(f), false) => lines.push(format!("Image r{} {}", f.revision, &hex(&f.fingerprint)[..12])),
+            (None, false) => lines.push("Image: none".into()),
+        }
+        if let Some(a) = &self.state.applied {
+            lines.push(format!("Shown r{} ({})", a.revision, a.reason));
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+mod tests;

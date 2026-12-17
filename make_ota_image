@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+profile=${1:-release}
+case "$profile" in
+    release|rollback) ;;
+    *) echo "Usage: ./make_ota_image [release|rollback]" >&2; exit 2 ;;
+esac
+cargo build --locked --profile "$profile"
+dir="${CARGO_TARGET_DIR:-target}/xtensa-esp32s3-espidf/$profile"
+espflash save-image --chip esp32s3 --flash-size 32mb --flash-mode dio --flash-freq 80mhz --partition-table partitions.csv \
+    --target-app-partition ota_0 --skip-update-check "$dir/hopaganda-display" "$dir/hopaganda-display.bin"
+# A stable name in the checkout for serving over HTTP. Git ignores *.bin.
+cp "$dir/hopaganda-display.bin" firmware-disp.bin
+echo "OTA image ($profile): $PWD/firmware-disp.bin"

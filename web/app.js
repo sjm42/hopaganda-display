@@ -1,0 +1,332 @@
+"use strict";
+
+const el = (id) => document.getElementById(id);
+const tokenKey = "hopaganda.displayToken";
+const WIDTH = 800;
+const HEIGHT = 480;
+const FRAME_BYTES = (WIDTH * HEIGHT) / 2;
+// Canonical six-colour indices: white, black, red, yellow, blue, green.
+const PALETTE = [
+  [255, 255, 255],
+  [0, 0, 0],
+  [200, 30, 30],
+  [240, 208, 0],
+  [30, 60, 180],
+  [30, 140, 50],
+];
+const settingFields = [
+  "hostname", "admin_token", "power_mode", "checkin_battery_s", "checkin_usb_s", "checkin_jitter_s",
+  "min_redraw_s", "maintenance_refresh_s", "maintenance_idle_s", "sounds", "stay_awake",
+];
+
+let token = loadToken();
+let active = "overview";
+let leaving = false;
+let noticeTimer;
+
+function loadToken() {
+  try {
+    return sessionStorage.getItem(tokenKey) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function setToken(value) {
+  token = value;
+  try {
+    if (token) sessionStorage.setItem(tokenKey, token);
+    else sessionStorage.removeItem(tokenKey);
+  } catch {
+    // The token still works for the open page if browser storage is unavailable.
+  }
+}
+
+function notify(message) {
+  el("notice").textContent = message;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { el("notice").textContent = ""; }, 7000);
+}
+
+function handle(action) {
+  return async (event) => {
+    event?.preventDefault();
+    try {
+      await action();
+    } catch (error) {
+      notify(error.message);
+    }
+  };
+}
+
+async function request(path, method = "GET", body, contentType = "application/json") {
+  const headers = { "X-Hopaganda": "1", "Content-Type": contentType };
+  if (token) headers.Authorization = "Bearer " + token;
+  const response = await fetch("/api/v1/" + path, {
+    method,
+    headers,
+    cache: "no-store",
+    body: body === undefined || body instanceof ArrayBuffer || typeof body === "string" ? body : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw new Error(detail.error || `Request failed (${response.status})`);
+  }
+  return response;
+}
+
+const api = async (...args) => (await request(...args)).json();
+
+// ---- Frames -------------------------------------------------------------------------------------------------
+
+/** Inflate a zlib stream in the browser. The sign verifies again; this is only a preview. */
+async function inflate(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+function draw(canvas, pixels) {
+  if (pixels.length !== FRAME_BYTES) throw new Error(`Expected ${FRAME_BYTES} pixel bytes, got ${pixels.length}`);
+  const context = canvas.getContext("2d");
+  const image = context.createImageData(WIDTH, HEIGHT);
+  for (let i = 0; i < FRAME_BYTES; i++) {
+    for (const [offset, index] of [[0, pixels[i] >> 4], [1, pixels[i] & 15]]) {
+      const colour = PALETTE[index];
+      if (!colour) throw new Error("Pixel index outside the six-colour palette");
+      const p = (i * 2 + offset) * 4;
+      image.data.set([...colour, 255], p);
+    }
+  }
+  context.putImageData(image, 0, 0);
+  canvas.hidden = false;
+}
+
+async function loadImage() {
+  const frame = await api("frame");
+  const stored = frame.stored;
+  el("stored").textContent = frame.corrupt
+    ? "The stored image failed verification. Send a complete frame again."
+    : stored
+      ? `Revision ${stored.revision} · ${stored.bytes} bytes · ${stored.fingerprint}`
+      : "No image stored.";
+  el("loadCurrent").disabled = !stored || frame.corrupt;
+}
+
+async function previewCurrent() {
+  const bytes = await (await request("frame/data")).arrayBuffer();
+  draw(el("current"), await inflate(bytes));
+}
+
+async function previewCandidate() {
+  const file = el("frameFile").files[0];
+  el("candidate").hidden = true;
+  if (!file) return;
+  draw(el("candidate"), await inflate(await file.arrayBuffer()));
+}
+
+async function sendFrame() {
+  const file = el("frameFile").files[0];
+  if (!file) throw new Error("Select a frame file");
+  const query = new URLSearchParams({ format: "3", width: String(WIDTH), height: String(HEIGHT) });
+  const fingerprint = el("fingerprint").value.trim();
+  if (fingerprint) query.set("fingerprint", fingerprint.toLowerCase());
+  if (el("revision").value) query.set("revision", el("revision").value);
+  const response = await request(`frame?${query}`, "PUT", await file.arrayBuffer(), "application/octet-stream");
+  const result = await response.json();
+  notify(result.refresh
+    ? `Stored revision ${result.revision}. The panel is refreshing.`
+    : `Identical pixels, revision ${result.revision} recorded. No refresh needed.`);
+  await loadImage();
+}
+
+// ---- Settings ------------------------------------------------------------------------------------------------
+
+function addNetworkProfile(index) {
+  const profile = el("network-profile").content.cloneNode(true);
+  profile.querySelector("h2").textContent = `Wi-Fi ${index + 1}`;
+  for (const input of profile.querySelectorAll("[data-field]")) input.id = index + input.dataset.field;
+  el("networks").append(profile);
+}
+
+async function loadConfig() {
+  const config = await api("settings");
+  el("config").reset();
+  for (const key of settingFields) {
+    const field = el(key);
+    if (!(key in config)) continue;
+    if (field.type === "checkbox") field.checked = config[key];
+    else field.value = config[key];
+  }
+  config.profiles.forEach((profile, index) => { el(index + "ssid").value = profile.ssid; });
+}
+
+async function saveConfig() {
+  const config = {};
+  for (const key of settingFields) {
+    const field = el(key);
+    if (key === "admin_token" && !field.value) continue;
+    if (field.type === "checkbox") config[key] = field.checked;
+    else if (field.type === "number") config[key] = Number(field.value);
+    else config[key] = field.value;
+  }
+  config.profiles = [0, 1, 2]
+    .map((index) => {
+      const profile = { ssid: el(index + "ssid").value };
+      if (el(index + "password").value) profile.password = el(index + "password").value;
+      return profile;
+    })
+    .filter((profile) => profile.ssid);
+  await api("settings", "PUT", config);
+  if (config.admin_token) setToken(config.admin_token);
+  notify("Settings saved");
+  await loadConfig();
+}
+
+// ---- Overview ------------------------------------------------------------------------------------------------
+
+// ---- Session ------------------------------------------------------------------------------------------------
+
+function duration(seconds) {
+  return seconds >= 90 ? `${Math.round(seconds / 60)} min` : `${seconds} s`;
+}
+
+function badge(id, state, text) {
+  const node = el(id);
+  node.dataset.state = state;
+  node.textContent = text;
+}
+
+/** Reflect maintenance and admin access in the masthead. `status` is undefined when the sign stops answering. */
+function showSession(status) {
+  if (!status) {
+    badge("modeBadge", "off", leaving ? "Left maintenance" : "Offline");
+    return;
+  }
+  const system = status.system ?? {};
+  if (leaving) badge("modeBadge", "warn", "Leaving maintenance");
+  else if (system.ota === 1) badge("modeBadge", "busy", "Maintenance · updating");
+  else if (system.pending) badge("modeBadge", "busy", "Maintenance · confirming update");
+  else if (system.stay_awake) badge("modeBadge", "on", "Maintenance · stays awake");
+  else badge("modeBadge", "on", `Maintenance · sleeps in ${duration(system.idle_left_s ?? 0)}`);
+
+  if (token && !status.admin) {
+    setToken("");
+    notify("Admin token not accepted");
+  }
+  const open = status.admin && !status.admin_required;
+  if (open) badge("accessBadge", "warn", "Admin · no token set");
+  else if (status.admin) badge("accessBadge", "on", "Admin");
+  else badge("accessBadge", "off", "Locked");
+  // An open setup AP needs no login; otherwise offer Unlock or Lock to match the real access.
+  el("login").hidden = open;
+  el("token").hidden = status.admin;
+  el("unlock").hidden = status.admin;
+  el("lock").hidden = !status.admin;
+}
+
+async function refresh() {
+  let status;
+  try {
+    status = await api("status");
+  } catch (error) {
+    showSession();
+    throw error;
+  }
+  showSession(status);
+  if (active !== "overview") return;
+  const system = status.system ?? {};
+  el("device").textContent = `DISPLAY ${status.device} / v${status.firmware}`;
+  const shown = status.applied ? `Revision ${status.applied.revision} (${status.applied.reason})` : "Local screen";
+  const metrics = {
+    Network: system.setup_ap ? "Setup AP" : system.wifi ? "Connected" : "Connecting",
+    Address: system.ip ?? "—",
+    "Stored image": status.corrupt ? "Invalid" : status.frame ? `Revision ${status.frame.revision}` : "None",
+    Shown: shown,
+    Panel: system.panel_busy ? "Refreshing" : system.refresh_error ? `Failed: ${system.refresh_error}` : "Idle",
+    "Last refresh": system.refresh_ms ? `${(system.refresh_ms / 1000).toFixed(1)} s` : "—",
+    Start: system.wake ?? "—",
+    Update: system.ota < 0 ? "Failed" : system.ota ? "Downloading" : "Idle",
+  };
+  el("cards").replaceChildren(...Object.entries(metrics).map(([name, metric]) => {
+    const card = document.createElement("article");
+    const label = document.createElement("small");
+    const value = document.createElement("strong");
+    card.className = "panel";
+    label.textContent = name;
+    value.textContent = metric;
+    card.append(label, value);
+    return card;
+  }));
+  if (system.restricted) {
+    notify("Storage error. The display is read-only. Use a physical reset.");
+    return;
+  }
+  if (status.admin) {
+    const events = await api("events");
+    el("events").textContent = events.reverse().map(([uptime, text]) => `${uptime}s  ${text}`).join("\n");
+  }
+}
+
+async function show(id) {
+  active = id;
+  for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== id;
+  for (const button of document.querySelectorAll("[data-tab]")) {
+    button.setAttribute("aria-current", button.dataset.tab === id);
+  }
+  if (id === "settings") await loadConfig();
+  if (id === "image") await loadImage();
+  if (id === "overview") await refresh();
+}
+
+function bindControls() {
+  for (const button of document.querySelectorAll("[data-tab]")) {
+    button.onclick = handle(() => show(button.dataset.tab));
+  }
+  for (const button of document.querySelectorAll("[data-job]")) {
+    button.onclick = handle(async () => {
+      if (button.dataset.job === "restart" && !confirm("Restart the display?")) return;
+      await api(button.dataset.job, "POST");
+      leaving = button.dataset.job === "leave";
+      notify(leaving ? "Leaving maintenance. This page will stop responding." : "Request queued");
+      await refresh().catch(() => {});
+    });
+  }
+  for (const button of document.querySelectorAll("[data-screen]")) {
+    button.onclick = handle(async () => {
+      await api("refresh", "POST", { screen: button.dataset.screen });
+      notify("Panel refresh queued");
+    });
+  }
+  el("login").onsubmit = handle(async () => {
+    setToken(el("token").value);
+    el("token").value = "";
+    await refresh();
+    if (!token) return;
+    notify("Unlocked");
+    await show(active);
+  });
+  el("lock").onclick = () => {
+    setToken("");
+    location.reload();
+  };
+  el("config").onsubmit = handle(saveConfig);
+  el("frameFile").onchange = handle(previewCandidate);
+  el("send").onclick = handle(sendFrame);
+  el("loadCurrent").onclick = handle(previewCurrent);
+  el("diagnostics").onclick = handle(async () => {
+    el("details").textContent = JSON.stringify(await api("status"), null, 2);
+  });
+  el("ota").onclick = handle(async () => {
+    if (!confirm("Install this development image?")) return;
+    await api("ota", "POST", { url: el("url").value });
+    notify("Update queued");
+  });
+}
+
+for (let index = 0; index < 3; index++) addNetworkProfile(index);
+bindControls();
+handle(() => show("overview"))();
+// Status polls keep the masthead current on every tab and do not count as maintenance activity.
+setInterval(() => {
+  if (!document.hidden) refresh().catch(() => {});
+}, 5000);

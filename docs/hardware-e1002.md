@@ -9,7 +9,7 @@
 | User buttons | Active low. Green/right GPIO3, middle GPIO4, left GPIO5. |
 | Feedback | Inverted LED on GPIO6 and buzzer on GPIO45 |
 | I²C | SDA GPIO19, SCL GPIO20. Do not copy the relay's USB pin assumptions. |
-| Serial | Check actual USB enumeration. Seeed examples log over RX GPIO44 and TX GPIO43 at 115200. |
+| Serial | USB-C enumerates as a CH340 bridge (`1a86:7523`, no serial number) to UART0, RX GPIO44 and TX GPIO43. The console runs at 115200. Native USB-Serial/JTAG is not on the connector. |
 
 Use [Seeed's peripheral cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_with_arduino_peripherals/), [E1002 ESPHome example](https://wiki.seeedstudio.com/reterminal_e10xx_with_esphome/) and [panel cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_with_arduino/). Keep model-specific command tables, power control, packing and BUSY completion checks in the display driver. Confirm sources and license terms before adapting any third-party implementation.
 
@@ -19,6 +19,29 @@ Use [Seeed's peripheral cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_
 2. Validate buttons, timing, power detection and sleep/wake before measuring current. Record internal heap and PSRAM. Avoid unnecessary disassembly.
 3. Verify a six-colour fixture, physical corner labels, orientation, full refresh completion and panel shutdown. Measure BUSY rather than sleeping a hard-coded duration. Vendor figures vary between [15–20 seconds](https://wiki.seeedstudio.com/reterminal_e10xx_main_page/) and [25–30 seconds](https://www.seeedstudio.com/reTerminal-E1002-p-6533.html).
 4. Exercise a stored zlib fixture, corrupt data, cold recovery and an interrupted transfer. Then pair with a real relay and compare all rotations with Linux previews. Test QR scans at intended viewing distance.
-5. Reserve rollback-capable application storage and a separate frame area. Set exact offsets after measuring the image and worst-case compressed frame, including storage during replacement.
+5. Rollback-capable application storage and a separate frame area are reserved in `partitions.csv` (two 6 MiB slots, 512 KiB NVS, two 512 KiB frame slots). Revisit after measuring the image and the worst-case compressed frame. 0.1 checks are listed in [bring-up](bring-up.md#hardware-checks).
+
+## Observed on hardware
+
+First unit, 2026-12-17, display 0.1.0 (uncommitted development tree), powered and flashed over USB-C:
+
+- ESP32-S3 revision v0.2 with 40 MHz crystal. Winbond 32 MiB flash runs in DIO at 80 MHz. AP Memory 8 MiB octal PSRAM
+  runs at 80 MHz and passes the memory test. USB-C enumerates as a CH340 (`1a86:7523`) wired to UART0.
+  The CH340 resets the chip through its EN pin, and the chip reports that as `POWERON`. Firmware cannot tell a monitor
+  or flasher reset from a real power-up, so both redraw once.
+- The factory image has a 500 KiB NVS at 0x9000, two 12 MiB app slots and a 6 MiB SPIFFS. Only about 2 MiB is
+  written. Two full reads at 921600 baud took 6 min 56 s each and were identical.
+- The panel driver works as written. BUSY is active low, and the ED2208 initialization table taken from Zephyr is
+  accepted. A full power-up refresh took 33.0 s, measured from the refresh command until BUSY released. During the
+  refresh the panel flashes for that whole time, which is normal for this panel type.
+- The colour bars render white, black, red, yellow, blue, green in canonical order. The corner labels and arrow show
+  that canonical row 0 is the physical top edge, with no rotation. By eye, the white bar matches the white background,
+  though phone photos exaggerate the difference. Green reads as a dark teal.
+- A frame uploaded over HTTP was stored and shown. With random data written over both frame slots, the next
+  restart drew the invalid-image screen. Sending the same frame again, with the same fingerprint, recovered it.
+- The middle button draws diagnostics after a deep-sleep wake. Left + middle enters maintenance. Station Wi-Fi and
+  the web interface work.
+
+Open: sleep current, timer-wake policy, power loss during a slot write, OTA and rollback, battery operation.
 
 Record board revision, firmware commit, ambient conditions, supply, test method and observed results. No measured sleep current, external power signal or transfer speed has been established.

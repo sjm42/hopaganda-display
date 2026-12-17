@@ -20,3 +20,30 @@ Proposed assignments are green short press for immediate check-in, green long pr
 Allow useful diagnostics such as ID, firmware, relay, battery, last link and refresh information. Brief sounds may confirm enrollment, manual actions or low battery. Normal content updates are silent. Identification can use LED or buzzer without cycling the panel.
 
 Ordinary connections use BLE only. Physical maintenance can temporarily enable Wi-Fi for authenticated diagnostics and OTA. Exit back to the configured mode after use. USB remains available to the operator. Defer BLE OTA until throughput, interruption behaviour and battery impact are measured. Keep firmware distinct from the relay even on the same MCU family.
+
+## 0.1.0 implementation
+
+0.1 implements the panel, storage, wake and maintenance parts. Nothing connects to a relay yet. The green short press
+records that no relay link exists. The portable core builds and tests on Linux: frame store, API, policy, panel
+translation and screens. `src/device/` holds the ESP-IDF adapters.
+
+- **Screens** draw single lines of JetBrains Mono with the renderer's `glyphs` API, into canonical six-colour
+  frames. There is no wrapping or layout engine. Four bold strikes are linked: 56 and 40 for titles and labels,
+  32 and 24 for body text. The strikes are hinted for monochrome output, and on the panel bold at 24 px or more
+  reads clearly where regular and 20 px look thin and grey. The renderer's frame type, bounded decompression and
+  fingerprint are linked as well. To preview the
+  screens on Linux, run `cargo +stable run --target "$(rustc +stable --print host-tuple)" --example screens -- <dir>`.
+- **Storage** keeps one SHA-256-checked NVS record (settings, frame metadata, applied state, events) and two raw frame
+  slots. An unreadable record is never overwritten automatically. The sign runs read-only with defaults until a
+  factory reset.
+- **Applied state** changes only after a BUSY-confirmed refresh of exactly the stored fingerprint. A timeout or
+  missing BUSY is reported as an error, not as completion.
+- **Wake** uses ESP-IDF reset and wake causes. Deep sleep keeps the last refresh time in RTC memory. A power-up or
+  reset redraws once. Timer wakes redraw only when the maintenance refresh is due, counting failed attempts. Three
+  consecutive abnormal resets stop recovery redraws until a normal cycle completes. `min_redraw_s` takes effect with relay delivery in 0.2.
+- **Wi-Fi** runs only during maintenance, with no NVS-persisted driver state.
+- **Randomness** comes only from `esp_fill_random()` or `getrandom`, which use the same hardware generator. Do not add
+  a separately seeded Rust RNG. The generator is truly random only while Wi-Fi or BLE is running. With the radio off it
+  is pseudo-random, which is acceptable for schedule jitter but not for secrets. Generate passwords, keys and nonces
+  only while the radio is up. If a secret is ever needed with the radio off, wrap it in `bootloader_random_enable()`
+  and `bootloader_random_disable()`, and keep ADC readings such as the battery outside that window.

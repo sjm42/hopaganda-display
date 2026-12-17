@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Flash the development image through the board's CH340 USB-serial bridge. Back up the factory firmware first
+# (docs/hardware-e1002.md). E1002_FIRST_FLASH=1 also erases NVS, the display record and the frame slots, which hold
+# leftover vendor data on a unit that has never run this firmware. Extra arguments go to espflash, e.g. --monitor.
+set -euo pipefail
+: "${ESPFLASH_PORT:?Select the verified 32 MiB E1002 via /dev/serial/by-id/}"
+cd "$(dirname "$0")"
+cargo build --release --locked
+release="${CARGO_TARGET_DIR:-target}/xtensa-esp32s3-espidf/release"
+# esp-idf-sys copies the bootloader three levels above OUT_DIR. Cargo's
+# per-package build layout places it in release/build on newer toolchains.
+bootloader="$release/build/bootloader.bin"
+[[ -f $bootloader ]] || bootloader="$release/bootloader.bin"
+erase=otadata
+[[ ${E1002_FIRST_FLASH:-0} == 1 ]] && erase=otadata,nvs,display,frames
+exec espflash flash --chip esp32s3 --port "$ESPFLASH_PORT" --baud "${ESPFLASH_BAUD:-460800}" --flash-size 32mb \
+    --flash-mode dio --flash-freq 80mhz --bootloader "$bootloader" --partition-table partitions.csv \
+    --target-app-partition ota_0 --erase-parts "$erase" "$@" "$release/hopaganda-display"

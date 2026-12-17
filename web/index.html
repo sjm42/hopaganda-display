@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hopaganda Display</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/index.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app">
+    <header class="masthead">
+      <div class="brand"><img src="/logo.png" alt="Hopaganda" width="1200" height="560"></div>
+      <div class="session">
+        <div class="badges" role="status" aria-live="polite">
+          <span class="badge" id="modeBadge" data-state="off">Connecting</span>
+          <span class="badge" id="accessBadge" data-state="off">Locked</span>
+        </div>
+        <form class="row" id="login">
+          <input type="password" id="token" autocomplete="off" placeholder="Admin token" aria-label="Admin token">
+          <button type="submit" id="unlock">Unlock</button>
+          <button type="button" id="lock" hidden>Lock</button>
+        </form>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Display sections">
+      <button type="button" data-tab="overview" aria-current="true">Overview</button>
+      <button type="button" data-tab="image">Image</button>
+      <button type="button" data-tab="settings">Settings</button>
+      <button type="button" data-tab="tools">Maintenance</button>
+    </nav>
+
+    <main>
+      <p id="notice" role="status"></p>
+
+      <section id="overview">
+        <span class="device-id" id="device">DISPLAY</span>
+        <h1>Display overview</h1>
+        <p class="hint">Maintenance mode. The sign returns to its sleep cycle when you leave or after the idle
+          timeout. A panel refresh takes about half a minute; the page keeps working meanwhile.</p>
+        <div class="grid" id="cards"></div>
+
+        <article class="panel">
+          <h2>Panel</h2>
+          <div class="row">
+            <button type="button" data-screen="content">Show stored image</button>
+            <button type="button" data-screen="test-pattern">Colour and rotation test</button>
+            <button type="button" data-screen="diagnostics">Diagnostics screen</button>
+            <button type="button" data-job="identify">Identify</button>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Recent events</h2>
+          <pre id="events">Unlock to view recent activity.</pre>
+        </article>
+      </section>
+
+      <section id="image" hidden>
+        <h1>Stored image</h1>
+        <article class="panel">
+          <p id="stored">No image stored.</p>
+          <canvas id="current" width="800" height="480" aria-label="Stored image preview"></canvas>
+          <div class="row">
+            <button type="button" id="loadCurrent">Preview stored image</button>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Send a frame</h2>
+          <p class="hint">Development path until relay delivery exists. Select a zlib stream of six-colour
+            800 × 480 canonical pixels, such as the output of the renderer's frame example. The sign verifies
+            the complete stream before it replaces the stored image.</p>
+          <label>
+            Frame file
+            <input type="file" id="frameFile" accept=".zlib,.hgz,application/octet-stream">
+          </label>
+          <div class="grid">
+            <label>
+              Fingerprint (optional)
+              <input id="fingerprint" placeholder="64 hexadecimal digits" pattern="[0-9a-fA-F]{64}">
+            </label>
+            <label>
+              Revision (optional)
+              <input id="revision" type="number" min="0" placeholder="Next">
+            </label>
+          </div>
+          <canvas id="candidate" width="800" height="480" hidden aria-label="Selected frame preview"></canvas>
+          <button type="button" class="primary" id="send">Verify, store and show</button>
+        </article>
+      </section>
+
+      <section id="settings" hidden>
+        <h1>Display settings</h1>
+        <p>Wi-Fi is used only during maintenance. Leave password fields empty to keep saved passwords.</p>
+        <form id="config" autocomplete="off">
+          <div id="networks"></div>
+
+          <article class="panel">
+            <h2>Power and refresh</h2>
+            <div class="grid">
+              <label>
+                Power mode
+                <select id="power_mode">
+                  <option value="auto">Auto (battery until detection exists)</option>
+                  <option value="battery">Battery</option>
+                  <option value="usb">USB</option>
+                </select>
+              </label>
+              <label>
+                Battery check-in, seconds
+                <input id="checkin_battery_s" type="number" min="10" max="86400">
+              </label>
+              <label>
+                USB check-in, seconds
+                <input id="checkin_usb_s" type="number" min="10" max="86400">
+              </label>
+              <label>
+                Check-in jitter, seconds
+                <input id="checkin_jitter_s" type="number" min="0" max="3600">
+              </label>
+              <label>
+                Minimum redraw interval, seconds
+                <input id="min_redraw_s" type="number" min="0" max="604800">
+              </label>
+              <label>
+                Maintenance refresh, seconds
+                <input id="maintenance_refresh_s" type="number" min="3600" max="604800">
+              </label>
+              <label>
+                Maintenance idle timeout, seconds
+                <input id="maintenance_idle_s" type="number" min="60" max="86400">
+              </label>
+            </div>
+            <label><input id="sounds" type="checkbox"> Confirmation sounds</label>
+            <label><input id="stay_awake" type="checkbox"> Development: stay in maintenance instead of sleeping</label>
+          </article>
+
+          <article class="panel">
+            <h2>Device</h2>
+            <div class="grid">
+              <label>
+                Hostname
+                <input id="hostname" maxlength="31">
+              </label>
+              <label>
+                New admin token
+                <input type="password" id="admin_token" minlength="16" maxlength="128">
+                <small>16–128 printable ASCII characters. Keep a copy.</small>
+              </label>
+            </div>
+          </article>
+
+          <div class="row">
+            <button class="primary" type="submit">Save settings</button>
+            <small>Network changes apply at the next maintenance session.</small>
+          </div>
+        </form>
+      </section>
+
+      <section id="tools" hidden>
+        <h1>Maintenance</h1>
+
+        <article class="panel">
+          <h2>Session</h2>
+          <div class="row">
+            <button type="button" class="primary" data-job="leave">Leave maintenance</button>
+            <button type="button" data-job="restart">Restart</button>
+          </div>
+        </article>
+
+        <article class="panel danger">
+          <h2>Development update</h2>
+          <p>Only use a trusted, isolated network. HTTP updates are unsigned. The new image enters maintenance and
+            confirms itself after its services start; otherwise it rolls back.</p>
+          <label>
+            Image URL
+            <input id="url" type="url" placeholder="http://192.0.2.1/display.bin">
+          </label>
+          <button type="button" id="ota">Start update</button>
+        </article>
+
+        <article class="panel">
+          <h2>Diagnostics</h2>
+          <button type="button" id="diagnostics">Refresh diagnostics</button>
+          <pre id="details"></pre>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <template id="network-profile">
+    <article class="panel">
+      <h2>Wi-Fi</h2>
+      <div class="grid">
+        <label>Network name <input data-field="ssid" maxlength="32"></label>
+        <label>Password <input data-field="password" type="password" maxlength="63"></label>
+      </div>
+    </article>
+  </template>
+</body>
+</html>
