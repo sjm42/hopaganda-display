@@ -79,7 +79,7 @@ const api = async (...args) => (await request(...args)).json();
 
 // ---- Frames -------------------------------------------------------------------------------------------------
 
-/** Inflate a zlib stream in the browser. The sign verifies again; this is only a preview. */
+/** Inflate a zlib stream in the browser. The display verifies again; this is only a preview. */
 async function inflate(bytes) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -196,7 +196,14 @@ function badge(id, state, text) {
   node.textContent = text;
 }
 
-/** Reflect maintenance and admin access in the masthead. `status` is undefined when the sign stops answering. */
+/** Reflect maintenance and admin access in the masthead. `status` is undefined when the display stops answering. */
+/** A device's UTC seconds in the browser's time zone, with the offset from this computer when it is notable. */
+function clockText(utc) {
+  const skew = Math.round(utc - Date.now() / 1000);
+  const text = new Date(utc * 1000).toLocaleString(undefined, { dateStyle: "short", timeStyle: "medium" });
+  return Math.abs(skew) >= 5 ? `${text} (${skew > 0 ? "+" : ""}${skew} s)` : text;
+}
+
 function showSession(status) {
   if (!status) {
     badge("modeBadge", "off", leaving ? "Left maintenance" : "Offline");
@@ -235,7 +242,7 @@ async function refresh() {
   showSession(status);
   if (active !== "overview") return;
   const system = status.system ?? {};
-  el("device").textContent = `DISPLAY ${status.device} / v${status.firmware}`;
+  el("device").textContent = `DISPLAY ${status.device} / v${status.firmware}` + (system.slot ? ` / ${system.slot}` : "");
   const shown = status.applied ? `Revision ${status.applied.revision} (${status.applied.reason})` : "Local screen";
   const metrics = {
     Network: system.setup_ap ? "Setup AP" : system.wifi ? "Connected" : "Connecting",
@@ -244,9 +251,21 @@ async function refresh() {
     Shown: shown,
     Panel: system.panel_busy ? "Refreshing" : system.refresh_error ? `Failed: ${system.refresh_error}` : "Idle",
     "Last refresh": system.refresh_ms ? `${(system.refresh_ms / 1000).toFixed(1)} s` : "—",
+    Relay: status.relay ? `Paired · ${status.relay.id}` : "Not paired",
+    "Last link": system.link_ago_s == null
+      ? "None since power-up"
+      : [system.link, `${duration(system.link_ago_s)} ago`, system.link_rssi_dbm != null && `relay ${system.link_rssi_dbm} dBm`,
+        system.relay_clock_ms != null
+          && `relay clock ${system.relay_clock_ms >= 0 ? "+" : "−"}${(Math.abs(system.relay_clock_ms) / 1000).toFixed(1)} s vs ${system.relay_clock_vs}`]
+        .filter(Boolean).join(" · "),
+    Time: system.utc ? clockText(system.utc) : "Not set · NTP or a relay check-in sets it",
     Start: system.wake ?? "—",
     Update: system.ota < 0 ? "Failed" : system.ota ? "Downloading" : "Idle",
   };
+  el("relayState").textContent = status.relay
+    ? `Paired with relay ${status.relay.id} at ${status.relay.address}. A check-in also fetches new content.`
+    : "Not paired. Press GREEN on the display to pair with a relay.";
+  el("checkin").hidden = !status.relay;
   el("cards").replaceChildren(...Object.entries(metrics).map(([name, metric]) => {
     const card = document.createElement("article");
     const label = document.createElement("small");
@@ -287,7 +306,8 @@ function bindControls() {
       if (button.dataset.job === "restart" && !confirm("Restart the display?")) return;
       await api(button.dataset.job, "POST");
       leaving = button.dataset.job === "leave";
-      notify(leaving ? "Leaving maintenance. This page will stop responding." : "Request queued");
+      notify(leaving ? "Leaving maintenance. This page will stop responding."
+        : button.dataset.job === "checkin" ? "Checking in with the relay" : "Request queued");
       await refresh().catch(() => {});
     });
   }

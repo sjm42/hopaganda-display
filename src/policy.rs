@@ -31,7 +31,7 @@ pub struct Held {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gesture {
     None,
-    /// Green short: immediate check-in.
+    /// Green short: immediate check-in, or enrollment on an unpaired display.
     CheckIn,
     /// Green long: full local redraw.
     Redraw,
@@ -87,6 +87,8 @@ pub enum Reason {
     Maintenance,
     Upload,
     Reset,
+    /// A frame delivered by the relay.
+    Delivery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,8 +98,10 @@ pub enum Plan {
     Maintenance(Option<Reason>),
     /// Wait for a green press to confirm the reset.
     ConfirmReset,
-    /// A check-in with no relay to reach in this release.
+    /// Check in with the relay now and signal the result. Needs a binding.
     CheckIn,
+    /// Show a pairing code and wait for an enrolling relay. Only for an unpaired display.
+    Enroll,
     Sleep,
 }
 
@@ -110,6 +114,10 @@ pub struct Context<'a> {
     pub abnormal_streak: u8,
     /// Running an OTA image that has not been confirmed yet.
     pub unverified_image: bool,
+    /// That image came from the relay and confirms itself with a check-in at boot, not in maintenance.
+    pub relay_trial: bool,
+    /// The display has a relay.
+    pub bound: bool,
     pub settings: &'a Settings,
 }
 
@@ -123,6 +131,14 @@ pub fn plan(ctx: &Context<'_>) -> Plan {
         Start::Abnormal if ctx.abnormal_streak <= MAX_ABNORMAL_REDRAWS => Some(Reason::Recovery),
         _ => None,
     };
+    if ctx.relay_trial {
+        // The restart into a relay-delivered image is no reason to redraw: the panel still shows the right image.
+        return if ctx.settings.stay_awake {
+            Plan::Maintenance(None)
+        } else {
+            Plan::Sleep
+        };
+    }
     if ctx.unverified_image || ctx.settings.stay_awake {
         return Plan::Maintenance(startup);
     }
@@ -132,10 +148,13 @@ pub fn plan(ctx: &Context<'_>) -> Plan {
         Gesture::Maintenance => return Plan::Maintenance(None),
         Gesture::Redraw | Gesture::Content => return Plan::Show(Screen::Best, Reason::Manual),
         Gesture::Diagnostics => return Plan::Show(Screen::Diagnostics, Reason::Manual),
-        Gesture::CheckIn => return Plan::CheckIn,
+        Gesture::CheckIn if ctx.bound => return Plan::CheckIn,
+        Gesture::CheckIn => return Plan::Enroll,
         Gesture::None => {}
     }
     match ctx.start {
+        // Only a genuine power-up offers enrollment unprompted. Resets and timer wakes never do.
+        Start::PowerOn if !ctx.bound => Plan::Enroll,
         // One full redraw of the best available image after a real restart.
         Start::PowerOn | Start::Reset => Plan::Show(Screen::Best, Reason::PowerUp),
         Start::Abnormal if ctx.abnormal_streak <= MAX_ABNORMAL_REDRAWS => Plan::Show(Screen::Best, Reason::Recovery),
@@ -145,6 +164,14 @@ pub fn plan(ctx: &Context<'_>) -> Plan {
             _ => Plan::Show(Screen::Best, Reason::Maintenance),
         },
     }
+}
+
+/// Whether this wake also checks in with the relay, before any panel refresh in the plan. Explicit plans that own the
+/// radio or the panel for long, and crash loops, skip it.
+pub fn checks_in(ctx: &Context<'_>, plan: Plan) -> bool {
+    ctx.bound
+        && ctx.abnormal_streak <= MAX_ABNORMAL_REDRAWS
+        && matches!(plan, Plan::Show(Screen::Best, _) | Plan::Sleep)
 }
 
 /// Seconds to sleep: the next check-in with jitter, or earlier if the maintenance refresh falls due first.
@@ -174,6 +201,8 @@ mod tests {
             since_refresh_s: since,
             abnormal_streak: 0,
             unverified_image: false,
+            relay_trial: false,
+            bound: true,
             settings,
         }
     }
@@ -217,6 +246,36 @@ mod tests {
     }
 
     #[test]
+    fn only_an_unpaired_display_enrolls_and_only_when_asked_or_powered_up() {
+        let s = Settings::default();
+        let mut c = ctx(Start::PowerOn, Gesture::None, None, &s);
+        c.bound = false;
+        assert_eq!(plan(&c), Plan::Enroll);
+        c.start = Start::Button;
+        c.gesture = Gesture::CheckIn;
+        assert_eq!(plan(&c), Plan::Enroll);
+        // Resets and timers never start enrollment on their own.
+        c.gesture = Gesture::None;
+        for start in [Start::Reset, Start::Timer] {
+            c.start = start;
+            assert_ne!(plan(&c), Plan::Enroll);
+        }
+        // An unpaired display never checks in.
+        assert!(!checks_in(&c, Plan::Sleep));
+        // A paired display checks in on ordinary wakes, before a refresh, but not around explicit local work.
+        let mut c = ctx(Start::Timer, Gesture::None, Some(60), &s);
+        assert!(checks_in(&c, plan(&c)));
+        c.start = Start::PowerOn;
+        assert_eq!(plan(&c), Plan::Show(Screen::Best, Reason::PowerUp));
+        assert!(checks_in(&c, plan(&c)));
+        assert!(!checks_in(&c, Plan::Show(Screen::Diagnostics, Reason::Manual)));
+        assert!(!checks_in(&c, Plan::Maintenance(None)));
+        assert!(!checks_in(&c, Plan::CheckIn));
+        c.abnormal_streak = 3;
+        assert!(!checks_in(&c, Plan::Sleep));
+    }
+
+    #[test]
     fn abnormal_restarts_stop_redrawing() {
         let s = Settings::default();
         let mut c = ctx(Start::Abnormal, Gesture::None, None, &s);
@@ -233,6 +292,10 @@ mod tests {
         let mut c = ctx(Start::Reset, Gesture::None, None, &s);
         c.unverified_image = true;
         assert_eq!(plan(&c), Plan::Maintenance(Some(Reason::PowerUp)));
+        // An image from the relay confirms itself by checking in, without a redraw or maintenance.
+        c.relay_trial = true;
+        assert_eq!(plan(&c), Plan::Sleep);
+        assert!(checks_in(&c, Plan::Sleep));
         assert_eq!(
             plan(&ctx(Start::PowerOn, Gesture::Maintenance, None, &s)),
             Plan::Maintenance(None)

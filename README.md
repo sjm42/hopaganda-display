@@ -2,19 +2,20 @@
 
 <img src="images/hopaganda-logo.png" alt="Hopaganda logo" width="420">
 
-Planned Rust firmware for a BLE-connected e-paper sign. The sign wakes, checks with its assigned relay, stores a verified compressed image and drives the panel. It can redraw offline from flash.
+Rust firmware for a BLE-connected e-paper sign. The sign wakes, checks with its paired relay, stores a verified compressed image and drives the panel. It can redraw offline from flash. Start with the [project introduction](https://github.com/sjm42/hopaganda).
 
-**0.1.0 development build, not yet verified on hardware.** Rust firmware on ESP-IDF 6.1 for the Seeed
+**0.2.0 development build, running on one unit with one relay.** Rust firmware on ESP-IDF 6.1 for the Seeed
 reTerminal E1002. With the espup `esp` toolchain and sibling `hopaganda-proto` and `hopaganda-render` checkouts, run
 `cargo build` here, or `cargo build --release` for the size-optimized image. The firmware drives the six-colour panel,
 stores verified frames durably, sleeps, and redraws offline from flash. A maintenance mode adds temporary Wi-Fi, a web
-page, frame upload and development OTA. BLE pairing and delivery from a relay follow in 0.2. The monochrome E1001 is a
-future target.
+page, frame upload and development OTA. Since 0.2 it pairs with a relay by passkey and takes content and time over
+BLE. The monochrome E1001 is a future target.
 
 | Stage | What to expect |
 |---|---|
-| 0.1.0 development | Panel driver, durable two-slot frame store, wake policy and gestures, local screens, maintenance Wi-Fi, web UI, HTTP frame upload, OTA |
-| 0.2.0 planned | Relay pairing and BLE frame delivery, battery measurement |
+| 0.1.0 | Panel driver, durable two-slot frame store, wake policy and gestures, local screens, maintenance Wi-Fi, web UI, HTTP frame upload, OTA |
+| 0.2.0 development | Relay pairing and BLE frame delivery, time from the relay or NTP, signal reports, maintenance check-ins, firmware updates through the relay (untested on hardware) |
+| Later | Battery measurement, signed firmware packages |
 
 - [Build, flash, use and hardware checks](docs/bring-up.md)
 - [Hardware and test plan](docs/hardware-e1002.md)

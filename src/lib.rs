@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! E1002 sign firmware. The portable core owns settings, the durable record, frame slots, the maintenance API and
+//! E1002 display firmware. The portable core owns settings, the durable record, frame slots, the maintenance API and
 //! wake decisions. The device layer owns the panel, buttons, sleep, NVS, the frame partition and maintenance Wi-Fi.
+// First, so the crate's println! and eprintln! stamp every console line.
+#[macro_use]
+pub mod console;
 mod api;
 #[cfg(target_os = "espidf")]
 mod device;
+pub mod link;
 pub mod panel;
 pub mod policy;
 pub mod screens;
@@ -94,6 +98,9 @@ struct Snapshot {
     settings: Settings,
     frame: Option<Stored>,
     applied: Option<Applied>,
+    /// Absent until the display enrolls, so unbound records stay readable by earlier 0.1 firmware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay: Option<link::Binding>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -141,6 +148,7 @@ impl<S: Store, F: Slots> Display<S, F> {
             settings: Settings::default(),
             frame: None,
             applied: None,
+            relay: None,
         };
         let mut display = Self {
             store,
@@ -350,6 +358,10 @@ impl<S: Store, F: Slots> Display<S, F> {
         if let Some(a) = &self.state.applied {
             lines.push(format!("Shown r{} ({})", a.revision, a.reason));
         }
+        lines.push(match &self.state.relay {
+            Some(b) => format!("Relay {}", b.relay),
+            None => "Relay: not paired".into(),
+        });
         lines
     }
 }

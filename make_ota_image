@@ -13,3 +13,7 @@ espflash save-image --chip esp32s3 --flash-size 32mb --flash-mode dio --flash-fr
 # A stable name in the checkout for serving over HTTP. Git ignores *.bin.
 cp "$dir/hopaganda-display.bin" firmware-disp.bin
 echo "OTA image ($profile): $PWD/firmware-disp.bin"
+# The same image as a package for relays to offer over BLE: 64 KiB zlib blocks behind a header (hopg-cli pack-firmware).
+here=$PWD
+(cd ../hopaganda-proto && cargo +stable run --quiet --release --locked -p hopg-cli -- \
+    pack-firmware "$here/firmware-disp.bin" "$here/firmware-disp.hgfw")

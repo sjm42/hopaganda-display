@@ -42,6 +42,19 @@ First unit, 2026-12-17, display 0.1.0 (uncommitted development tree), powered an
 - The middle button draws diagnostics after a deep-sleep wake. Left + middle enters maintenance. Station Wi-Fi and
   the web interface work.
 
-Open: sleep current, timer-wake policy, power loss during a slot write, OTA and rollback, battery operation.
+Same unit, 2026-12-17/18, display 0.2.0 (uncommitted tree) with a relay 0.2.0:
+
+- HTTP OTA from maintenance works, into the other slot (`ota_1`), with the trial confirmed after restart.
+- BLE passkey pairing, check-ins on timer and in maintenance, frame delivery, `Current` answers and removal by the
+  relay work. A visit without new content takes about 0.8 s.
+- All five templates and `[center]` look as previewed. A phone joined the guest network from the panel's Wi-Fi QR
+  code.
+- With the relay off, the display kept its picture and logged `Relay not reached` at each check-in, without panel
+  cycles. Powered off and on, it redrew the stored image once and beeped; the clock was unset until the relay
+  returned and the first check-in set it. Its web page worked throughout.
+- Signal reports: the relay heard the display at −50 to −73 dBm and the display heard the relay at −52 to −76 dBm
+  at bench distance, varying visit to visit.
+
+Open: sleep current, power loss during a slot write, rollback image, battery operation, range.
 
 Record board revision, firmware commit, ambient conditions, supply, test method and observed results. No measured sleep current, external power signal or transfer speed has been established.

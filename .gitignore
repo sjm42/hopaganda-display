@@ -43,6 +43,7 @@ rustc-ice-*.txt
 *.pcapng
 *.bin
 *.bin.*
+*.hgfw
 *.backup
 *.backup.*
 

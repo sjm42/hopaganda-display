@@ -28,6 +28,8 @@ pub enum Action {
     Restart,
     /// Leave maintenance and return to the sleep cycle.
     Leave,
+    /// Check in with the bound relay now, staying in maintenance.
+    CheckIn,
     Ota(String),
 }
 
@@ -136,6 +138,7 @@ impl<S: Store, F: Slots> Display<S, F> {
             "corrupt":self.corrupt,
             "applied":self.state.applied.as_ref().map(|a| json!({"revision":a.revision,"reason":a.reason,
                 "fingerprint":hex(&a.fingerprint)})),
+            "relay":self.state.relay.as_ref().map(|b| json!({"id":b.relay,"address":b.address_text()})),
             "admin_required":!s.admin_token.is_empty(), "admin":admin, "setup_ap":r.setup_ap, "system":r.metrics
         })
     }
@@ -223,6 +226,14 @@ impl<S: Store, F: Slots> Display<S, F> {
                     "restart" => Action::Restart,
                     _ => Action::Leave,
                 };
+                status = 202;
+                json!({"queued":true})
+            }
+            ("POST", "checkin") => {
+                if self.state.relay.is_none() {
+                    return Err(Error::NotFound);
+                }
+                action = Action::CheckIn;
                 status = 202;
                 json!({"queued":true})
             }

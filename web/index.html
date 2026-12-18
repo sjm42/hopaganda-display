@@ -38,7 +38,7 @@
       <section id="overview">
         <span class="device-id" id="device">DISPLAY</span>
         <h1>Display overview</h1>
-        <p class="hint">Maintenance mode. The sign returns to its sleep cycle when you leave or after the idle
+        <p class="hint">Maintenance mode. The display returns to its sleep cycle when you leave or after the idle
           timeout. A panel refresh takes about half a minute; the page keeps working meanwhile.</p>
         <div class="grid" id="cards"></div>
 
@@ -49,6 +49,14 @@
             <button type="button" data-screen="test-pattern">Colour and rotation test</button>
             <button type="button" data-screen="diagnostics">Diagnostics screen</button>
             <button type="button" data-job="identify">Identify</button>
+          </div>
+        </article>
+
+        <article class="panel">
+          <h2>Relay</h2>
+          <p id="relayState" class="hint">Unknown</p>
+          <div class="row">
+            <button type="button" id="checkin" data-job="checkin" hidden>Check in now</button>
           </div>
         </article>
 
@@ -71,7 +79,7 @@
         <article class="panel">
           <h2>Send a frame</h2>
           <p class="hint">Development path until relay delivery exists. Select a zlib stream of six-colour
-            800 × 480 canonical pixels, such as the output of the renderer's frame example. The sign verifies
+            800 × 480 canonical pixels, such as the output of the renderer's frame example. The display verifies
             the complete stream before it replaces the stored image.</p>
           <label>
             Frame file

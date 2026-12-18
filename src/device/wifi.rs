@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Maintenance Wi-Fi: saved WPA2-Personal networks in priority order, else a protected setup access point.
-//! It runs only during maintenance; ordinary operation keeps the radio off.
+//! It runs only during maintenance; ordinary operation keeps the radio off. While joined, SNTP keeps the clock set.
 use super::*;
 use esp_idf_svc::{
     eventloop::EspSystemEventLoop,
@@ -8,6 +8,7 @@ use esp_idf_svc::{
     handle::RawHandle,
     ipv4,
     netif::{EspNetif, NetifConfiguration},
+    sntp::{EspSntp, SntpConf},
     wifi::{AccessPointConfiguration, AuthMethod, ClientConfiguration, Configuration, EspWifi, WifiDriver},
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -136,6 +137,7 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
     }
     let start = seconds();
     let mut joined = false;
+    let mut clock = None;
     while !s.stop.load(Relaxed) && (joined || seconds() - start < JOIN_TIMEOUT_S) {
         if wifi.driver().is_sta_connected().unwrap_or(false) {
             if !joined {
@@ -153,6 +155,15 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
             s.connected.store(address.is_some(), Relaxed);
             if address.is_some() {
                 s.network_ready.store(true, Relaxed);
+                if clock.is_none() {
+                    // Start once DNS and routing are available. The service retries in the background and stops
+                    // when it is dropped with this network.
+                    rebase_clock();
+                    match EspSntp::new_with_callback(&SntpConf::default(), |_| ntp_set_clock()) {
+                        Ok(sntp) => clock = Some(sntp),
+                        Err(error) => eprintln!("Clock: could not start SNTP: {error}"),
+                    }
+                }
             }
         } else if joined {
             break;

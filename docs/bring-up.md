@@ -1,6 +1,7 @@
 # Bring-up and development use
 
-**0.1.0 development build.** It is not yet verified on hardware. Every item in [hardware checks](#hardware-checks)
+**0.2.0 development build.** What has been seen on one board is recorded under
+[observed on hardware](hardware-e1002.md#observed-on-hardware). Every other item in [hardware checks](#hardware-checks)
 is open until it is recorded with a board revision, firmware commit and observation.
 
 ## Build
@@ -29,7 +30,7 @@ serial number and so does not tell two connected signs apart:
 ```sh
 ESPFLASH_PORT=/dev/serial/by-id/... ./flash
 ESPFLASH_PORT=/dev/serial/by-id/... ./monitor
-./make_ota_image            # writes firmware-disp.bin in the checkout (Git ignores it)
+./make_ota_image            # writes firmware-disp.bin and firmware-disp.hgfw in the checkout (Git ignores both)
 ./make_ota_image rollback   # an image that refuses to confirm itself, for the rollback test
 ```
 
@@ -86,12 +87,36 @@ The overview card and `GET /api/v1/status` show the `applied` revision.
 
 | Gesture | When | Action |
 |---|---|---|
-| Green short | Asleep | Check-in. With no relay in 0.1, two short signals and no redraw. |
+| Green short | Asleep | Paired: check in with the relay, one signal on success, two on failure, no redraw. Unpaired: enroll. |
 | Green ≥ 1.5 s | Asleep | Full redraw of the best image |
 | Middle | Asleep or maintenance | Diagnostics screen |
 | Left | Asleep | Redraw the best image. In maintenance, leave. |
 | Left + middle ≥ 3 s | Any wake | Maintenance with Wi-Fi |
-| Left + middle ≥ 10 s, then green within 8 s | Any wake | Factory reset. Three beeps, then restart to the identification screen. |
+| Left + middle ≥ 10 s, then green within 8 s | Any wake | Factory reset, including the relay bond. Three beeps, then restart to the identification screen. |
+| Left | During enrollment | Cancel enrollment |
+| Green short | Maintenance | One beep. Leave maintenance once any update trial is confirmed, then pair or check in as when asleep. |
+
+## Relay link
+
+The display is the BLE central of the [link contract](https://github.com/sjm42/hopaganda-proto/blob/master/docs/link.md).
+The radio starts only on wakes that use it.
+
+- **Enrollment.** Only an unpaired display enrolls, after a green press or a genuine power-up, never on a reset or timer.
+  It draws a fresh six-digit code and shows `CODE 123 456`, then scans up to five minutes for a relay whose enrollment
+  window is open. Type the code in the relay's **Displays** tab. After three failed pairings the display draws a new code.
+  On success one signal sounds and the identification screen reads *Paired with relay …*; otherwise two signals and
+  *Not paired*. Left cancels between scans.
+- **Check-in.** A paired display checks in on every timer wake, a power-up or reset redraw and a green press. It scans up
+  to 10 s for its relay's address, encrypts with the stored bond, sends `Hello` and disconnects before any refresh.
+  A missing relay or failed encryption changes nothing. `Removed` from the bound relay deletes the bond, the binding
+  and the stored frame, and redraws the unpaired screen. Diagnostics show the relay and the last link result.
+- **Content.** After `Welcome`, and right after enrollment, the display asks with `Sync`. A new frame is fetched in
+  480-byte chunks, verified and stored like an upload, acknowledged with `Stored`, and refreshed after the link closes.
+  The same pixels at a new revision only update the revision. A failed transfer keeps the old frame.
+- **Check in now** on the web page's Relay panel runs a check-in from maintenance, as green does. Maintenance also
+  checks in by itself at the configured interval (`checkin_usb_s` or `checkin_battery_s`), except during an update.
+  Check-ins do not count as activity for the idle timeout, and new content refreshes the panel as after a wake.
+- **Moving a display** to another relay needs a factory reset first.
 
 ## API
 
@@ -107,11 +132,18 @@ All requests need `X-Hopaganda: 1`. Administrative requests also need `Authoriza
 | `PUT /api/v1/frame?format=3&width=800&height=480[&fingerprint=…][&revision=…]` | Store and show a frame, up to 256 KiB |
 | `POST /api/v1/refresh` `{"screen":"content"\|"diagnostics"\|"test-pattern"}` | Queue a local redraw |
 | `POST /api/v1/identify`, `/restart`, `/leave` | Beep and flash, restart, leave maintenance |
+| `POST /api/v1/checkin` | Check in with the bound relay and fetch new content; 404 when unpaired |
 | `POST /api/v1/ota` `{"url":"http://…"}` | Development update over plain HTTP |
 
 A new OTA image boots into maintenance. It confirms itself after 8 s only when HTTP is listening and the panel driver
 initialized. Otherwise it marks itself invalid and the bootloader restores the previous slot. The sign does not leave
 maintenance before that decision.
+
+An image from the relay ([display firmware](https://github.com/sjm42/hopaganda-proto/blob/master/development/display-ota.md))
+instead restarts without a redraw and checks in, up to three times. Reaching the relay with the panel driver up confirms
+it; otherwise it rolls back and the display refuses that package from then on. To try it, raise `version` in
+`Cargo.toml`, run `./make_ota_image`, serve `firmware-disp.hgfw` and set its URL on the relay's Displays tab with
+*Offer to displays* ticked. A display takes only a newer version, so a `rollback` package needs a raised version too.
 
 ## Hardware checks
 
@@ -129,5 +161,11 @@ Ask for each step only after the board and backup are confirmed. Record results 
 4. **Wake.** Check that timer and button wakes report `timer` and `button`. A timer wake must not redraw before
    `maintenance_refresh_s`, even after a failed refresh. A short development check-in must not cycle the panel. Test each gesture, including a press shorter
    than the boot time.
-5. **Power.** Measure sleep current, a no-change wake, maintenance and one refresh separately, on battery and USB.
-6. **Update.** Test OTA to a release image, then a `rollback` image that must return to the previous slot.
+5. **Pairing.** Enroll with the code; check the relay lists the display and the display shows *Paired*. Try a wrong code three
+   times. Restart each end and check in with green. Remove the display on the relay and check it unpairs at the next
+   check-in. Force-forget another and check the display reports *relay does not know this display*. Enroll two displays. Check
+   in with relay Wi-Fi busy. Record the check-in time from the console.
+6. **Power.** Measure sleep current, a check-in wake, a no-change wake, maintenance and one refresh separately, on battery and USB.
+7. **Update.** Test OTA to a release image, then a `rollback` image that must return to the previous slot. Repeat
+   through the relay: record the transfer rate from both consoles, cut a transfer by walking away, and check that a
+   refused `rollback` package is not offered again.

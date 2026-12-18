@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! ESP32-S3 services. The main task owns the panel, buttons and sleep. Maintenance adds Wi-Fi and HTTP threads
 //! that reach display state only through short, serialized calls.
+mod ble;
 mod board;
 mod epd;
 mod http;
@@ -36,6 +37,19 @@ use std::{
 use storage::{Nvs, Partition};
 
 const RTC_VALID: u32 = 0x4847_4431;
+/// System NVS: the version and package SHA-256 of a relay-delivered image on trial.
+const FW_TRIAL: &str = "fw_trial";
+/// System NVS: the SHA-256 of a package whose image failed its trial, never taken again.
+const FW_REFUSED: &str = "fw_refused";
+
+fn nvs_text(nvs: &EspDefaultNvs, key: &str) -> Option<String> {
+    let mut buffer = [0u8; 128];
+    nvs.get_str(key, &mut buffer).ok().flatten().map(str::to_string)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 // Retained across deep sleep, reinitialized at power-up.
 #[unsafe(link_section = ".rtc.data")]
 static RTC_MAGIC: AtomicU32 = AtomicU32::new(0);
@@ -45,6 +59,65 @@ static RTC_LAST_REFRESH: AtomicU32 = AtomicU32::new(0);
 static RTC_WAKES: AtomicU32 = AtomicU32::new(0);
 #[unsafe(link_section = ".rtc.data")]
 static RTC_LOCAL_SCREEN: AtomicBool = AtomicBool::new(false);
+/// The last relay link result, as `LINK_TEXT` index. Zero: none since power-up.
+#[unsafe(link_section = ".rtc.data")]
+static RTC_LINK: AtomicU32 = AtomicU32::new(0);
+#[unsafe(link_section = ".rtc.data")]
+static RTC_LINK_AT: AtomicU32 = AtomicU32::new(0);
+/// The relay's signal strength on the last opened link, in dBm. `NO_SIGNAL` when unknown.
+#[unsafe(link_section = ".rtc.data")]
+static RTC_LINK_RSSI: AtomicI32 = AtomicI32::new(NO_SIGNAL);
+const NO_SIGNAL: i32 = i32::MIN;
+/// Check-ins in a row that did not reach the relay.
+#[unsafe(link_section = ".rtc.data")]
+static RTC_LINK_MISSES: AtomicU32 = AtomicU32::new(0);
+/// The relay's clock minus ours at the last check-in, in milliseconds. `NO_OFFSET` when unknown.
+#[unsafe(link_section = ".rtc.data")]
+static RTC_RELAY_OFFSET_MS: AtomicI32 = AtomicI32::new(NO_OFFSET);
+const NO_OFFSET: i32 = i32::MIN;
+/// NTP set the clock in this boot. The relay's time is then only compared, never taken.
+static NTP_SYNCED: AtomicBool = AtomicBool::new(false);
+/// The offset was measured against an NTP-set clock.
+static OFFSET_VS_NTP: AtomicBool = AtomicBool::new(false);
+/// System clock and monotonic milliseconds when our code last saw the clock set. SNTP steps the clock on its own
+/// thread; comparing against this base measures the step.
+static CLOCK_BASE: Mutex<(u64, u64)> = Mutex::new((0, 0));
+
+/// ", relay -62 dBm" for console lines, or nothing.
+fn signal_text() -> String {
+    last_signal()
+        .map(|dbm| format!(", relay {dbm} dBm"))
+        .unwrap_or_default()
+}
+
+fn remember_signal(dbm: Option<i8>) {
+    RTC_LINK_RSSI.store(dbm.map_or(NO_SIGNAL, i32::from), Relaxed);
+}
+
+fn last_signal() -> Option<i32> {
+    Some(RTC_LINK_RSSI.load(Relaxed)).filter(|&dbm| dbm != NO_SIGNAL)
+}
+
+const LINK_TEXT: [&str; 12] = [
+    "none yet",
+    "ok",
+    "removed by relay",
+    "relay does not know this display",
+    "relay refused",
+    "unexpected answer",
+    "relay not found",
+    "connection failed",
+    "pairing or encryption failed",
+    "exchange failed",
+    "ok, new content received",
+    "content transfer failed",
+];
+
+fn remember_link(index: u32) {
+    RTC_LINK.store(index, Relaxed);
+    RTC_LINK_AT.store(clock(), Relaxed);
+    RTC_MAGIC.store(RTC_VALID, Relaxed);
+}
 
 #[derive(Default)]
 struct Status {
@@ -89,7 +162,98 @@ fn seconds() -> u64 {
 fn wait(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
 }
-/// Seconds on the system clock, which ESP-IDF keeps running through deep sleep. Not calendar time.
+/// System clock in milliseconds since the Unix epoch; near zero until something sets it.
+fn clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+/// Calendar time, once NTP or a relay check-in has set the clock.
+fn utc() -> Option<u64> {
+    let ms = clock_ms();
+    (ms >= link::CALENDAR_MS).then_some(ms / 1000)
+}
+
+/// Remember the clock as it is now, as the base for measuring the next SNTP step.
+fn rebase_clock() {
+    if let Ok(mut base) = CLOCK_BASE.lock() {
+        *base = (clock_ms(), millis());
+    }
+}
+
+/// Move the RTC timestamps by a clock step, so their ages stay right.
+fn shift_stamps(step_ms: i64) {
+    let shift = (step_ms as f64 / 1000.0).round() as i64;
+    for stamp in [&RTC_LINK_AT, &RTC_LAST_REFRESH] {
+        let at = stamp.load(Relaxed);
+        if at != 0 {
+            stamp.store((i64::from(at) + shift).clamp(1, i64::from(u32::MAX)) as u32, Relaxed);
+        }
+    }
+}
+
+/// SNTP has set the clock: measure the step against the base, move the timestamps and say what happened.
+fn ntp_set_clock() {
+    let (now, mono) = (clock_ms(), millis());
+    let Ok(mut base) = CLOCK_BASE.lock() else {
+        return;
+    };
+    let before = base.0 + mono.saturating_sub(base.1);
+    *base = (now, mono);
+    drop(base);
+    let step_ms = now as i64 - before as i64;
+    shift_stamps(step_ms);
+    NTP_SYNCED.store(true, Relaxed);
+    if before < link::CALENDAR_MS {
+        println!("Clock: set by NTP to {}", link::utc_text(now / 1000));
+    } else if step_ms.abs() >= 1000 {
+        println!("Clock: corrected by {:+.1} s from NTP", step_ms as f64 / 1000.0);
+    }
+}
+
+/// Take the bound relay's time from its accepted `Welcome` when this clock is unset or has drifted. The RTC timestamps
+/// move by the same step, so their ages stay right.
+fn adopt_relay_time(answer: &[u8]) {
+    let now_ms = clock_ms();
+    let ntp = NTP_SYNCED.load(Relaxed);
+    if let Some(offset) = link::relay_offset(answer, now_ms) {
+        RTC_RELAY_OFFSET_MS.store(
+            offset.clamp(i64::from(NO_OFFSET) + 1, i64::from(i32::MAX)) as i32,
+            Relaxed,
+        );
+        OFFSET_VS_NTP.store(ntp, Relaxed);
+        if ntp && offset.abs() >= link::CLOCK_TOLERANCE_MS {
+            println!(
+                "Clock: relay runs {:+.1} s from NTP time; keeping NTP",
+                offset as f64 / 1000.0
+            );
+        }
+    }
+    if ntp {
+        return;
+    }
+    let Some((relay_ms, step_ms)) = link::clock_correction(answer, now_ms) else {
+        return;
+    };
+    let time = sys::timeval {
+        tv_sec: (relay_ms / 1000) as _,
+        tv_usec: (relay_ms % 1000 * 1000) as _,
+    };
+    if unsafe { sys::settimeofday(&time, std::ptr::null()) } != 0 {
+        eprintln!("Clock: could not set the relay's time");
+        return;
+    }
+    rebase_clock();
+    shift_stamps(step_ms);
+    if now_ms < link::CALENDAR_MS {
+        println!("Clock: set from relay to {}", link::utc_text(relay_ms / 1000));
+    } else {
+        println!("Clock: corrected by {:+.1} s from relay", step_ms as f64 / 1000.0);
+    }
+}
+
+/// Seconds on the system clock, which ESP-IDF keeps running through deep sleep. Calendar time once NTP or a relay
+/// set it.
 fn clock() -> u32 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -133,7 +297,12 @@ impl Device {
             "refresh_ms":s.refresh_ms.load(Relaxed),
             "refresh_error":s.refresh_error.lock().ok().and_then(|e| *e),
             "battery_mv":null, "commit":env!("DISPLAY_COMMIT"), "build":self.built,
-            "pending":s.pending.load(Relaxed) as u8, "stay_awake":stay as u8, "idle_left_s":idle.saturating_sub(quiet)
+            "pending":s.pending.load(Relaxed) as u8, "stay_awake":stay as u8, "idle_left_s":idle.saturating_sub(quiet),
+            "link":LINK_TEXT.get(RTC_LINK.load(Relaxed) as usize).copied(),
+            "link_ago_s":(RTC_LINK.load(Relaxed) != 0).then(|| clock().saturating_sub(RTC_LINK_AT.load(Relaxed))),
+            "link_rssi_dbm":last_signal(), "utc":utc(),
+            "relay_clock_ms":Some(RTC_RELAY_OFFSET_MS.load(Relaxed)).filter(|&ms| ms != NO_OFFSET),
+            "relay_clock_vs":if OFFSET_VS_NTP.load(Relaxed) { "NTP" } else { "local clock" }
         })
     }
 
@@ -178,6 +347,10 @@ struct Controller {
     since_refresh: Option<u64>,
     abnormal_streak: u8,
     start: Start,
+    /// A check-in in this wake delivered a frame and refreshed the panel with it.
+    delivered: bool,
+    /// Maintenance is running: check-ins say so in `Hello`.
+    maintaining: bool,
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -208,6 +381,22 @@ pub fn run() -> anyhow::Result<()> {
     );
 
     let mut maintenance = storage::maintenance().ok();
+    // An image from the relay confirms itself by reaching the relay, not through maintenance.
+    let trial = maintenance.as_ref().and_then(|n| nvs_text(n, FW_TRIAL));
+    let ble_trial = unverified && trial.is_some();
+    if unverified && !ble_trial {
+        println!("Firmware image on trial: confirming in 8 s if healthy, else rolling back");
+    }
+    if !unverified && let (Some(trial), Some(nvs)) = (&trial, &maintenance) {
+        // The trial ended before this firmware could decide: the bootloader rolled back after a crash.
+        if let Some((version, digest)) = trial.split_once(' ')
+            && version != VERSION
+        {
+            println!("Firmware: the update to {version} was rolled back; it is not taken again");
+            let _ = nvs.set_str(FW_REFUSED, digest);
+        }
+        let _ = nvs.remove(FW_TRIAL);
+    }
     let mut abnormal_streak = maintenance
         .as_ref()
         .and_then(|n| n.get_u8("abnormal").ok().flatten())
@@ -291,18 +480,23 @@ pub fn run() -> anyhow::Result<()> {
     let gesture = policy::gesture(held);
     let since_refresh = (rtc_valid && matches!(start, Start::Timer | Start::Button))
         .then(|| u64::from(clock().saturating_sub(RTC_LAST_REFRESH.load(Relaxed))));
-    let plan = device.with(|d| {
-        policy::plan(&Context {
+    let (plan, check_in) = device.with(|d| {
+        let ctx = Context {
             start,
             gesture,
             since_refresh_s: since_refresh,
             abnormal_streak,
             unverified_image: unverified,
+            relay_trial: ble_trial,
+            bound: d.binding().is_some(),
             settings: d.settings(),
-        })
+        };
+        let plan = policy::plan(&ctx);
+        (plan, policy::checks_in(&ctx, plan))
     });
     println!(
-        "Gesture {gesture:?} ({held:?}, sampled from {measured} ms), since refresh {since_refresh:?} s, plan {plan:?}"
+        "Gesture {gesture:?} ({held:?}, sampled from {measured} ms), since refresh {since_refresh:?} s, plan {plan:?}, \
+         check-in {check_in}"
     );
 
     let mut controller = Controller {
@@ -315,7 +509,22 @@ pub fn run() -> anyhow::Result<()> {
         since_refresh,
         abnormal_streak,
         start,
+        delivered: false,
+        maintaining: false,
     };
+    let mut plan = plan;
+    if let Some(trial) = trial.filter(|_| ble_trial) {
+        controller.confirm_trial(&trial);
+    }
+    let check_in = check_in && !ble_trial;
+    if check_in && controller.check_in() == Some(link::Outcome::Removed) && plan == Plan::Sleep {
+        // The relay let this display go: replace its content with the unpaired identification.
+        plan = Plan::Show(Screen::Best, Reason::Manual);
+    }
+    if controller.delivered && matches!(plan, Plan::Show(Screen::Best, _)) {
+        // The delivered frame is the best image and is already on the panel.
+        plan = Plan::Sleep;
+    }
     controller.execute(plan, gesture == policy::Gesture::Maintenance)
 }
 
@@ -323,12 +532,8 @@ impl Controller {
     fn execute(&mut self, plan: Plan, announce: bool) -> anyhow::Result<()> {
         match plan {
             Plan::Show(screen, reason) => self.show(screen, reason),
-            Plan::CheckIn => {
-                // No relay link exists in this release. Two short signals say "nothing to reach".
-                self.device
-                    .with(|d| d.event(seconds(), "Check-in requested; no relay link"));
-                self.board.signal(2);
-            }
+            Plan::CheckIn => self.execute_link_press(),
+            Plan::Enroll => self.enroll(),
             Plan::ConfirmReset => {
                 println!("Factory reset: press green within 8 s to confirm");
                 if self.board.wait_green(8000) {
@@ -349,7 +554,14 @@ impl Controller {
                 if let Some(reason) = startup {
                     self.show(Screen::Best, reason);
                 }
-                self.maintenance(announce)?
+                if self.maintenance(announce)? {
+                    // Green in maintenance: pair an unpaired display, or check in with the relay.
+                    if self.device.with(|d| d.binding().is_some()) {
+                        self.execute_link_press();
+                    } else {
+                        self.enroll();
+                    }
+                }
             }
             Plan::Sleep => {}
         }
@@ -365,18 +577,25 @@ impl Controller {
                     let fingerprint = frame.fingerprint();
                     Ok((frame, Some(fingerprint)))
                 }
-                Ok(None) => screens::text_screen(
-                    "HOPAGANDA",
-                    &[
-                        format!("Display {}", d.id),
-                        "Not paired with a relay".into(),
-                        String::new(),
-                        format!("Firmware {VERSION}"),
-                        "Hold LEFT + MIDDLE 3 s".into(),
-                        "for maintenance".into(),
-                    ],
-                )
-                .map(|f| (f, None)),
+                Ok(None) => {
+                    let relay = d.with(|d| d.binding().map(|b| b.relay.clone()));
+                    let (paired, hint) = match relay {
+                        Some(relay) => (format!("Paired with relay {relay}"), "Waiting for content".into()),
+                        None => ("Not paired with a relay".into(), "Press GREEN to pair".into()),
+                    };
+                    screens::text_screen(
+                        "HOPAGANDA",
+                        &[
+                            format!("Display {}", d.id),
+                            paired,
+                            hint,
+                            format!("Firmware {VERSION}"),
+                            "Hold LEFT + MIDDLE 3 s".into(),
+                            "for maintenance".into(),
+                        ],
+                    )
+                    .map(|f| (f, None))
+                }
                 Err(_) => screens::text_screen(
                     "IMAGE INVALID",
                     &[
@@ -399,6 +618,16 @@ impl Controller {
                         None => "Wi-Fi off".into(),
                     },
                     "Battery: not measured".into(),
+                    utc().map_or_else(|| "Time: not set".into(), |now| format!("Time {}", link::utc_text(now))),
+                    match RTC_LINK.load(Relaxed) {
+                        0 => "Link: none since power-up".into(),
+                        index => format!(
+                            "Link: {} {} s ago{}",
+                            LINK_TEXT.get(index as usize).unwrap_or(&"?"),
+                            clock().saturating_sub(RTC_LINK_AT.load(Relaxed)),
+                            last_signal().map(|dbm| format!(", {dbm} dBm")).unwrap_or_default()
+                        ),
+                    },
                 ];
                 d.with(|r| screens::text_screen("DIAGNOSTICS", &r.diagnostics(&extra)))
                     .map(|f| (f, None))
@@ -406,6 +635,353 @@ impl Controller {
             Screen::TestPattern => screens::test_pattern().map(|f| (f, None)),
         };
         result.map_err(|e| eprintln!("Cannot build {screen:?}: {e:?}")).ok()
+    }
+
+    /// A green press on a paired display: check in and signal the result.
+    fn execute_link_press(&mut self) {
+        match self.check_in() {
+            Some(link::Outcome::Known) => self.board.signal(1),
+            Some(link::Outcome::Removed) => {
+                self.board.signal(3);
+                self.show(Screen::Best, Reason::Manual);
+            }
+            _ => self.board.signal(2),
+        }
+    }
+
+    /// Greet the bound relay and take any new content. A delivered frame is refreshed after the link closes.
+    /// Returns what the greeting's answer meant, or `None` when no answer arrived.
+    fn check_in(&mut self) -> Option<link::Outcome> {
+        let d = self.device.clone();
+        let binding = d.with(|d| d.binding().cloned())?;
+        let began = millis();
+        let opened = ble::check_in(&binding, &feed_watchdog);
+        let answered = opened.and_then(|mut link| {
+            let signal = link.rssi();
+            remember_signal(signal);
+            let hello = d
+                .with(|d| d.hello(self.link_start(), signal))
+                .map_err(|_| ble::Failure::Exchange)?;
+            let answer = link.request(&hello)?;
+            Ok((link, answer))
+        });
+        let (mut link, answer) = match answered {
+            Ok(answered) => answered,
+            Err(failure) => {
+                if failure != ble::Failure::Exchange {
+                    remember_signal(None);
+                }
+                println!("Check-in: {} after {} ms", failure.text(), millis() - began);
+                remember_link(match failure {
+                    ble::Failure::NotFound | ble::Failure::Radio => 6,
+                    ble::Failure::Connect => 7,
+                    ble::Failure::Security => 8,
+                    ble::Failure::Exchange => 9,
+                });
+                RTC_LINK_MISSES.fetch_add(1, Relaxed);
+                d.with(|d| d.event(seconds(), "Relay not reached"));
+                return None;
+            }
+        };
+        let outcome = d.with(|d| d.link_answer(&answer, link.peer, false, seconds()));
+        println!("Check-in: {outcome:?} after {} ms{}", millis() - began, signal_text());
+        let misses = RTC_LINK_MISSES.swap(0, Relaxed);
+        if misses > 0 {
+            let plural = if misses == 1 { "" } else { "s" };
+            println!("Check-in: relay reached again after {misses} failed attempt{plural}");
+            d.with(|d| d.event(seconds(), "Relay reached again"));
+        }
+        let Ok(outcome) = outcome else {
+            remember_link(5);
+            return None;
+        };
+        if matches!(outcome, link::Outcome::Known | link::Outcome::Enrolled) {
+            adopt_relay_time(&answer);
+        }
+        remember_link(match outcome {
+            link::Outcome::Known | link::Outcome::Enrolled => 1,
+            link::Outcome::Removed => 2,
+            link::Outcome::Rejected(hopaganda_proto::link::Reject::Unknown) => 3,
+            link::Outcome::Rejected(_) => 4,
+            link::Outcome::Unexpected => 5,
+        });
+        let delivered = if outcome == link::Outcome::Known {
+            self.sync(&mut link)
+        } else {
+            None
+        };
+        // New content first; firmware waits for a check-in with nothing to refresh.
+        let installed = if outcome == link::Outcome::Known && delivered.is_none() {
+            self.firmware(&mut link)
+        } else {
+            None
+        };
+        drop(link);
+        if let Some(version) = installed {
+            println!("Firmware: restarting into {version}");
+            wait(100);
+            esp_idf_svc::hal::reset::restart();
+        }
+        if outcome == link::Outcome::Removed {
+            ble::forget(ble::radio(None));
+        }
+        if let Some((frame, fingerprint)) = delivered {
+            self.show_frame(&frame, Some(fingerprint), Reason::Delivery);
+            self.delivered = true;
+        }
+        Some(outcome)
+    }
+
+    fn link_start(&self) -> hopaganda_proto::link::Start {
+        if self.maintaining {
+            hopaganda_proto::link::Start::Maintenance
+        } else {
+            link::start(self.start)
+        }
+    }
+
+    /// Ask whether the relay offers display firmware and install a newer package. Returns the version to restart
+    /// into. An older relay refuses the question, which reads as no offer.
+    fn firmware(&mut self, link: &mut ble::Link) -> Option<String> {
+        use hopaganda_proto::link::{Request as Ask, Response as Answer, decode_response, encode_request};
+        let d = self.device.clone();
+        if d.status.pending.load(Relaxed) || d.status.ota.load(Relaxed) == 1 {
+            return None;
+        }
+        let answer = link.request(&encode_request(&Ask::Firmware).ok()?).ok()?;
+        let Ok(Answer::Firmware(offer)) = decode_response(&answer) else {
+            return None;
+        };
+        let digest = hex(&offer.digest);
+        let refused = self
+            .maintenance
+            .as_ref()
+            .and_then(|n| nvs_text(n, FW_REFUSED))
+            .is_some_and(|r| r == digest);
+        match link::firmware_choice(VERSION, offer.version, refused) {
+            link::FirmwareChoice::NotNewer => return None,
+            link::FirmwareChoice::Refused => {
+                println!(
+                    "Firmware: relay offers {}, which failed its trial here; skipped",
+                    offer.version
+                );
+                return None;
+            }
+            link::FirmwareChoice::Take => {}
+        }
+        println!(
+            "Firmware: relay offers {} ({} bytes); updating from {VERSION}",
+            offer.version, offer.bytes
+        );
+        d.with(|d| d.event(seconds(), "Firmware update from relay started"));
+        d.status.ota.store(1, Relaxed);
+        match ota::over_link(link, &offer, &feed_watchdog) {
+            Ok(()) => {
+                if let Some(nvs) = &self.maintenance
+                    && nvs.set_str(FW_TRIAL, &format!("{} {digest}", offer.version)).is_err()
+                {
+                    eprintln!("Firmware: cannot record the trial; maintenance will confirm the image instead");
+                }
+                d.with(|d| d.event(seconds(), "Firmware update installed"));
+                Some(offer.version.to_string())
+            }
+            Err(e) => {
+                eprintln!("Firmware: update to {} failed: {e:#}", offer.version);
+                d.with(|d| d.event(seconds(), "Firmware update failed"));
+                d.status.ota.store(-1, Relaxed);
+                None
+            }
+        }
+    }
+
+    /// A relay-delivered image on trial proves itself by reaching the relay, in up to three check-ins. Otherwise it
+    /// rolls back, and the package is never taken again.
+    fn confirm_trial(&mut self, trial: &str) {
+        println!("Firmware image from the relay on trial: confirming with a relay check-in");
+        let reached = (0..3).any(|_| self.check_in().is_some());
+        let healthy = reached && self.epd.is_some() && !cfg!(rollback_probe);
+        let digest = trial.split_once(' ').map_or("", |(_, digest)| digest);
+        let Ok(mut ota) = EspOta::new() else {
+            return;
+        };
+        if healthy && ota.mark_running_slot_valid().is_ok() {
+            if let Some(nvs) = &self.maintenance {
+                let _ = nvs.remove(FW_TRIAL);
+            }
+            self.device.status.pending.store(false, Relaxed);
+            println!("Firmware image confirmed after a relay check-in");
+            self.device.with(|d| d.event(seconds(), "Firmware update confirmed"));
+            return;
+        }
+        eprintln!("Firmware image unhealthy: rolling back");
+        if let Some(nvs) = &self.maintenance {
+            let _ = nvs.set_str(FW_REFUSED, digest);
+            let _ = nvs.remove(FW_TRIAL);
+        }
+        let _ = ota.mark_running_slot_invalid_and_reboot();
+    }
+
+    /// Ask which frame to hold and fetch it if needed. Returns a newly stored frame for refresh after disconnect.
+    fn sync(&mut self, link: &mut ble::Link) -> Option<(hopaganda_render::Frame, [u8; 32])> {
+        use hopaganda_proto::link::{Request as Ask, Response as Answer, encode_request};
+        let d = self.device.clone();
+        let encode = |request: Ask<'_>| encode_request(&request).ok();
+        let answer = link.request(&encode(Ask::Sync)?).ok()?;
+        let offer = match hopaganda_proto::link::decode_response(&answer) {
+            Ok(Answer::Offer(offer)) => offer,
+            Ok(Answer::Current) => return None,
+            other => {
+                println!("Sync: unexpected answer {other:?}");
+                return None;
+            }
+        };
+        match d.with(|d| d.plan_offer(&offer)) {
+            link::OfferPlan::Refuse => {
+                d.with(|d| d.event(seconds(), "Relay offered an unsuitable frame"));
+                None
+            }
+            link::OfferPlan::Adopt => {
+                let state = d.with(|d| d.adopt(&offer)).ok()?;
+                let _ = link.request(&encode(Ask::Stored(state))?);
+                println!("Sync: adopted revision {} for identical pixels", offer.revision);
+                None
+            }
+            link::OfferPlan::Fetch => {
+                let began = millis();
+                let mut transfer = link::Transfer::new(offer).ok()?;
+                let fetched = (|| {
+                    while let Some(offset) = transfer.next() {
+                        let fetch = encode(Ask::Fetch {
+                            revision: offer.revision,
+                            offset,
+                        })?;
+                        let answer = link.request(&fetch).ok()?;
+                        match hopaganda_proto::link::decode_response(&answer) {
+                            Ok(Answer::Chunk { offset, data }) => transfer.push(offset, data).ok()?,
+                            other => {
+                                println!("Fetch: {other:?} at {offset}");
+                                return None;
+                            }
+                        }
+                        feed_watchdog();
+                    }
+                    Some(())
+                })();
+                if fetched.is_none() {
+                    remember_link(11);
+                    d.with(|d| d.event(seconds(), "Content transfer failed"));
+                    return None;
+                }
+                println!("Sync: fetched {} bytes in {} ms", offer.bytes, millis() - began);
+                let delivered = d.with(|d| d.deliver(transfer, seconds()));
+                let Ok((frame, state)) = delivered else {
+                    remember_link(11);
+                    d.with(|d| d.event(seconds(), "Delivered frame failed verification"));
+                    return None;
+                };
+                let _ = link.request(&encode(Ask::Stored(state))?);
+                remember_link(10);
+                Some((frame, state.fingerprint))
+            }
+        }
+    }
+
+    /// Show a code and wait for the operator to accept it on an enrolling relay. LEFT cancels.
+    fn enroll(&mut self) {
+        let d = self.device.clone();
+        let ble = ble::radio(None);
+        // An unpaired display keeps no bonds; stale ones would block a fresh pairing.
+        ble::forget(ble);
+        let deadline = millis() + link::ENROLL_S * 1000;
+        let mut failures = link::MAX_PAIRING_FAILURES;
+        let mut enrolled = false;
+        let mut delivered = None;
+        d.with(|d| d.event(seconds(), "Enrollment started"));
+        'enroll: while millis() < deadline {
+            if failures >= link::MAX_PAIRING_FAILURES {
+                failures = 0;
+                let code = ble::fresh_passkey();
+                ble.security().set_passkey(code);
+                println!("Enrollment code {}", link::passkey_text(code));
+                let screen = screens::text_screen(
+                    &format!("CODE {}", link::passkey_text(code)),
+                    &[
+                        "Open Displays on the relay page".into(),
+                        "and enter this code.".into(),
+                        String::new(),
+                        format!("Display {}", d.id),
+                        format!("Waiting up to {} min", link::ENROLL_S / 60),
+                        "Press LEFT to cancel".into(),
+                    ],
+                );
+                match screen {
+                    Ok(frame) => self.show_frame(&frame, None, Reason::Manual),
+                    Err(_) => break,
+                }
+            }
+            feed_watchdog();
+            if self.board.buttons().left {
+                println!("Enrollment cancelled");
+                break;
+            }
+            let found = match ble::find_enrolling(ble) {
+                Ok(found) => found,
+                Err(failure) => {
+                    eprintln!("Enrollment scan: {}", failure.text());
+                    break;
+                }
+            };
+            let Some(address) = found else { continue };
+            let attempt = ble::enroll(ble, address, &feed_watchdog).and_then(|mut link| {
+                let signal = link.rssi();
+                remember_signal(signal);
+                let hello = d
+                    .with(|d| d.hello(self.link_start(), signal))
+                    .map_err(|_| ble::Failure::Exchange)?;
+                let answer = link.request(&hello)?;
+                Ok((link, answer))
+            });
+            match attempt {
+                Ok((mut link, answer)) => match d.with(|d| d.link_answer(&answer, link.peer, true, seconds())) {
+                    Ok(link::Outcome::Enrolled) => {
+                        enrolled = true;
+                        adopt_relay_time(&answer);
+                        // Take the relay's content on the same link, so the panel goes straight to it.
+                        delivered = self.sync(&mut link);
+                        break 'enroll;
+                    }
+                    outcome => {
+                        // Paired but not accepted: drop the half-made bond and keep looking.
+                        println!("Enrollment answer: {outcome:?}");
+                        ble::forget(ble);
+                        failures += 1;
+                    }
+                },
+                Err(failure) => {
+                    println!("Enrollment: {}", failure.text());
+                    if failure == ble::Failure::Security {
+                        failures += 1;
+                    }
+                    ble::forget(ble);
+                }
+            }
+        }
+        remember_link(if enrolled { 1 } else { 6 });
+        if enrolled {
+            println!("Enrolled{}", signal_text());
+            self.board.signal(1);
+        } else {
+            d.with(|d| d.event(seconds(), "Enrollment ended without a relay"));
+            self.board.signal(2);
+        }
+        // Replace the code with the delivered content, or the paired or unpaired identification.
+        match delivered {
+            Some((frame, fingerprint)) => {
+                self.show_frame(&frame, Some(fingerprint), Reason::Delivery);
+                self.delivered = true;
+            }
+            None => self.show(Screen::Best, Reason::Manual),
+        }
     }
 
     fn show(&mut self, screen: Screen, reason: Reason) {
@@ -463,10 +1039,12 @@ impl Controller {
         }
     }
 
-    fn maintenance(&mut self, announce: bool) -> anyhow::Result<()> {
+    /// Run maintenance until LEFT, idle or a green press. Returns whether green asked for pairing or a check-in.
+    fn maintenance(&mut self, announce: bool) -> anyhow::Result<bool> {
         let d = self.device.clone();
         let s = &d.status;
         s.stop.store(false, Relaxed);
+        self.maintaining = true;
         let wifi = match self.modem.take() {
             Some(modem) => wifi::start(modem, d.clone())
                 .map_err(|e| eprintln!("Wi-Fi unavailable: {e}"))
@@ -478,8 +1056,17 @@ impl Controller {
             .ok();
         let started = seconds();
         let mut shown_access = false;
+        let mut green = false;
+        let green_hint = if d.with(|r| r.binding().is_some()) {
+            "Press GREEN to check in"
+        } else {
+            "Press GREEN to pair"
+        };
         let mut previous = self.board.buttons();
         self.board.signal(1);
+        // Keep checking in at the configured interval, so content changes arrive while the display is serviced.
+        let interval = || u64::from(d.with(|r| r.settings().checkin_s()));
+        let mut next_checkin = seconds() + interval();
         loop {
             feed_watchdog();
             s.stack.store(
@@ -489,6 +1076,12 @@ impl Controller {
             let buttons = self.board.buttons();
             let pressed = |now: bool, before: bool| now && !before;
             let mut leave = pressed(buttons.left, previous.left);
+            if pressed(buttons.green, previous.green) && !green {
+                // Leaves once an update trial has finished; the beep says the press was taken.
+                green = true;
+                self.board.signal(1);
+            }
+            leave |= green;
             if pressed(buttons.middle, previous.middle) {
                 self.show(Screen::Diagnostics, Reason::Manual);
             }
@@ -502,7 +1095,21 @@ impl Controller {
                     esp_idf_svc::hal::reset::restart();
                 }
                 Ok(Action::Leave) => leave = true,
+                Ok(Action::CheckIn) => {
+                    self.execute_link_press();
+                    next_checkin = seconds() + interval();
+                }
                 _ => {}
+            }
+            // Never during an update: the radio is shared and the download must not stall.
+            if seconds() >= next_checkin && s.ota.load(Relaxed) != 1 {
+                if d.with(|r| r.binding().is_some()) {
+                    println!("Maintenance: scheduled check-in");
+                    if self.check_in() == Some(link::Outcome::Removed) {
+                        self.show(Screen::Best, Reason::Manual);
+                    }
+                }
+                next_checkin = seconds() + interval();
             }
 
             // Show how to reach the device once, when asked for or when the setup password is needed.
@@ -513,7 +1120,7 @@ impl Controller {
                         format!("Wi-Fi {name}"),
                         format!("Password {password}"),
                         "Open http://10.42.42.1/".into(),
-                        String::new(),
+                        green_hint.into(),
                         "Press LEFT to leave".into(),
                     ],
                     _ => vec![
@@ -522,7 +1129,7 @@ impl Controller {
                             "Open http://{}/",
                             d.ip().map_or_else(|| "?".into(), |ip| ip.to_string())
                         ),
-                        String::new(),
+                        green_hint.into(),
                         "Press LEFT to leave".into(),
                     ],
                 };
@@ -535,6 +1142,7 @@ impl Controller {
                 let mut ota = EspOta::new()?;
                 let healthy = !cfg!(rollback_probe) && s.http_listening.load(Relaxed) && self.epd.is_some();
                 if !healthy || ota.mark_running_slot_valid().is_err() {
+                    eprintln!("Firmware image unhealthy: rolling back");
                     return Err(ota.mark_running_slot_invalid_and_reboot().into());
                 }
                 s.pending.store(false, Relaxed);
@@ -574,10 +1182,12 @@ impl Controller {
                 wait(50);
             }
         }
-        if RTC_LOCAL_SCREEN.load(Relaxed) {
+        // Pairing and check-in redraw on their own; skip a redraw that would only delay them.
+        if RTC_LOCAL_SCREEN.load(Relaxed) && !green {
             self.show(Screen::Best, Reason::Manual);
         }
-        Ok(())
+        self.maintaining = false;
+        Ok(green)
     }
 
     fn sleep(&mut self) -> ! {

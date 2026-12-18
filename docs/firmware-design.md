@@ -19,12 +19,13 @@ Proposed assignments are green short press for immediate check-in, green long pr
 
 Allow useful diagnostics such as ID, firmware, relay, battery, last link and refresh information. Brief sounds may confirm enrollment, manual actions or low battery. Normal content updates are silent. Identification can use LED or buzzer without cycling the panel.
 
-Ordinary connections use BLE only. Physical maintenance can temporarily enable Wi-Fi for authenticated diagnostics and OTA. Exit back to the configured mode after use. USB remains available to the operator. Defer BLE OTA until throughput, interruption behaviour and battery impact are measured. Keep firmware distinct from the relay even on the same MCU family.
+Ordinary connections use BLE only. Physical maintenance can temporarily enable Wi-Fi for authenticated diagnostics and OTA. Exit back to the configured mode after use. USB remains available to the operator. The bound relay can also offer firmware over BLE ([design](https://github.com/sjm42/hopaganda-proto/blob/master/development/display-ota.md)); throughput, interruption behaviour and battery impact are not measured yet. Keep firmware distinct from the relay even on the same MCU family.
 
 ## 0.1.0 implementation
 
-0.1 implements the panel, storage, wake and maintenance parts. Nothing connects to a relay yet. The green short press
-records that no relay link exists. The portable core builds and tests on Linux: frame store, API, policy, panel
+0.1 implements the panel, storage, wake and maintenance parts, and the relay binding and check-in greeting over BLE.
+Frames do not travel over BLE yet. The record keeps the relay ID and identity address; the field is absent while
+unpaired, so unpaired records stay readable by earlier 0.1 images. The portable core builds and tests on Linux: frame store, API, policy, panel
 translation and screens. `src/device/` holds the ESP-IDF adapters.
 
 - **Screens** draw single lines of JetBrains Mono with the renderer's `glyphs` API, into canonical six-colour
@@ -42,6 +43,9 @@ translation and screens. `src/device/` holds the ESP-IDF adapters.
   reset redraws once. Timer wakes redraw only when the maintenance refresh is due, counting failed attempts. Three
   consecutive abnormal resets stop recovery redraws until a normal cycle completes. `min_redraw_s` takes effect with relay delivery in 0.2.
 - **Wi-Fi** runs only during maintenance, with no NVS-persisted driver state.
+- **Time** comes from SNTP while maintenance Wi-Fi is joined, otherwise from the bound relay's `Welcome` on each
+  check-in when the clock is unset or two seconds off. ESP-IDF keeps the clock through deep sleep, not through power
+  loss. Either step moves the RTC timestamps by the same amount.
 - **Randomness** comes only from `esp_fill_random()` or `getrandom`, which use the same hardware generator. Do not add
   a separately seeded Rust RNG. The generator is truly random only while Wi-Fi or BLE is running. With the radio off it
   is pseudo-random, which is acceptable for schedule jitter but not for secrets. Generate passwords, keys and nonces

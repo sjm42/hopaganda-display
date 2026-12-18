@@ -46,8 +46,18 @@ pub(super) fn factory_reset(maintenance: &mut EspDefaultNvs) -> Result<()> {
 fn finish_reset(maintenance: &mut EspDefaultNvs) -> Result<()> {
     check(unsafe { sys::nvs_flash_erase_partition(c"display".as_ptr()) })?;
     Partition::find()?.erase_all()?;
+    forget_bonds()?;
     maintenance.remove("reset").map_err(|_| Error::Storage)?;
     Ok(())
+}
+
+/// Erase NimBLE's bond store in system NVS. Runs before the BLE stack starts.
+fn forget_bonds() -> Result<()> {
+    let mut handle = 0;
+    check(unsafe { sys::nvs_open(c"nimble_bond".as_ptr(), sys::nvs_open_mode_t_NVS_READWRITE, &mut handle) })?;
+    let result = unsafe { check(sys::nvs_erase_all(handle)).and_then(|()| check(sys::nvs_commit(handle))) };
+    unsafe { sys::nvs_close(handle) };
+    result
 }
 
 /// Open the display state. `Err` means the record is unreadable; the caller runs with defaults and never

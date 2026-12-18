@@ -375,3 +375,383 @@ fn versions() {
     assert!(!ota_allowed("0.2.0", "0.1.9"));
     assert!(!ota_allowed("0.1.0", "0.1.0-dev"));
 }
+
+mod relay_link {
+    use super::*;
+    use crate::link::{OfferPlan, Outcome, Transfer, passkey, passkey_text};
+    use crate::policy::Start;
+    use hopaganda_proto::link::{self, Reject, Request as LinkRequest, Response as LinkResponse, Status};
+
+    const RELAY: DeviceId = DeviceId([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f]);
+    const PEER: ([u8; 6], bool) = ([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x61], false);
+
+    fn answer(relay: DeviceId, status: Status) -> Vec<u8> {
+        link::encode_response(&LinkResponse::Welcome {
+            relay,
+            status,
+            utc_ms: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn hello_describes_this_display_and_its_frames() {
+        let (_, _, mut d) = fresh();
+        let bytes = d.hello(crate::link::start(Start::PowerOn), Some(-70)).unwrap();
+        let Ok(LinkRequest::Hello(hello)) = link::decode_request(&bytes) else {
+            panic!("not a hello")
+        };
+        assert_eq!(hello.display, ID);
+        assert_eq!((hello.width, hello.height, hello.format), (800, 480, 3));
+        assert_eq!(
+            (hello.stored, hello.applied, hello.start),
+            (None, None, link::Start::PowerUp)
+        );
+        assert_eq!(hello.relay_rssi_dbm, Some(-70));
+
+        let (stream, fingerprint) = stream(1);
+        d.accept(&stream, upload(5), 0).unwrap();
+        d.applied(fingerprint, Reason::Upload).unwrap();
+        let bytes = d.hello(crate::link::start(Start::Timer), None).unwrap();
+        let Ok(LinkRequest::Hello(hello)) = link::decode_request(&bytes) else {
+            panic!("not a hello")
+        };
+        assert_eq!(
+            hello.stored.map(|s| (s.revision, s.fingerprint)),
+            Some((5, fingerprint))
+        );
+        assert_eq!(hello.applied.map(|s| s.revision), Some(5));
+        assert_eq!(hello.start, link::Start::Timer);
+        // A corrupt stored frame is not offered as current.
+        d.corrupt = true;
+        let bytes = d.hello(crate::link::start(Start::Timer), None).unwrap();
+        let Ok(LinkRequest::Hello(hello)) = link::decode_request(&bytes) else {
+            panic!("not a hello")
+        };
+        assert_eq!(hello.stored, None);
+    }
+
+    #[test]
+    fn relay_time_sets_an_unset_or_drifted_clock() {
+        let welcome = |utc_ms| {
+            link::encode_response(&LinkResponse::Welcome {
+                relay: RELAY,
+                status: Status::Known,
+                utc_ms,
+            })
+            .unwrap()
+        };
+        let relay = 1_765_000_000_123;
+        // A clock counting from power-up takes the relay's time.
+        assert_eq!(
+            crate::link::clock_correction(&welcome(Some(relay)), 42_000),
+            Some((relay, relay as i64 - 42_000))
+        );
+        // A set clock within two seconds stays; a drifted one is corrected either way.
+        assert_eq!(crate::link::clock_correction(&welcome(Some(relay)), relay - 1999), None);
+        assert_eq!(crate::link::clock_correction(&welcome(Some(relay)), relay + 1999), None);
+        assert_eq!(
+            crate::link::clock_correction(&welcome(Some(relay)), relay + 2000),
+            Some((relay, -2000))
+        );
+        // No time, an implausible time or another answer changes nothing.
+        assert_eq!(crate::link::clock_correction(&welcome(None), 42_000), None);
+        // The offset shown in maintenance needs both clocks set.
+        assert_eq!(crate::link::relay_offset(&welcome(Some(relay)), relay - 400), Some(400));
+        assert_eq!(crate::link::relay_offset(&welcome(Some(relay)), 42_000), None);
+        assert_eq!(crate::link::clock_correction(&welcome(Some(5_000)), 42_000), None);
+        let current = link::encode_response(&LinkResponse::Current).unwrap();
+        assert_eq!(crate::link::clock_correction(&current, 42_000), None);
+    }
+
+    #[test]
+    fn utc_text_is_a_civil_date() {
+        // Expected values from an independent calendar library.
+        assert_eq!(crate::link::utc_text(1_765_000_000), "2025-12-06 05:46:40 UTC");
+        assert_eq!(crate::link::utc_text(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(crate::link::utc_text(1_798_675_199), "2026-12-30 23:59:59 UTC");
+    }
+
+    #[test]
+    fn enrollment_binds_and_survives_reboot() {
+        let (memory, flash, mut d) = fresh();
+        // A check-in answer cannot bind an unpaired display.
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Known), PEER, false, 1),
+            Ok(Outcome::Unexpected)
+        );
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, false, 1),
+            Ok(Outcome::Unexpected)
+        );
+        assert!(d.binding().is_none());
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 2),
+            Ok(Outcome::Enrolled)
+        );
+        let rebooted = boot(&memory, &flash);
+        let binding = rebooted.binding().unwrap();
+        assert_eq!(
+            (binding.relay.as_str(), binding.address, binding.random),
+            ("0a1b2c3d4e5f", PEER.0, false)
+        );
+        assert_eq!(binding.address_text(), "0a:1b:2c:3d:4e:61");
+        assert!(rebooted.diagnostics(&[]).contains(&"Relay 0a1b2c3d4e5f".to_string()));
+        let status: Value =
+            serde_json::from_slice(&call(&mut boot(&memory, &flash), "GET", "status", "", b"", "", false).body)
+                .unwrap();
+        assert_eq!(status["relay"]["id"], "0a1b2c3d4e5f");
+    }
+
+    #[test]
+    fn only_the_bound_relay_can_remove_the_display() {
+        let (_, _, mut d) = fresh();
+        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1).unwrap();
+        // A second enrollment answer does not rebind.
+        let other = DeviceId([9; 6]);
+        assert_eq!(
+            d.link_answer(&answer(other, Status::Enrolled), PEER, true, 2),
+            Ok(Outcome::Unexpected)
+        );
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Known), PEER, false, 3),
+            Ok(Outcome::Known)
+        );
+        // Another relay ID, or the right ID from another address, changes nothing.
+        assert_eq!(
+            d.link_answer(&answer(other, Status::Removed), PEER, false, 4),
+            Ok(Outcome::Unexpected)
+        );
+        let elsewhere = ([2, 0, 0, 0, 0, 1], true);
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Removed), elsewhere, false, 4),
+            Ok(Outcome::Unexpected)
+        );
+        let unknown = link::encode_response(&LinkResponse::Rejected(Reject::Unknown)).unwrap();
+        assert_eq!(
+            d.link_answer(&unknown, PEER, false, 5),
+            Ok(Outcome::Rejected(Reject::Unknown))
+        );
+        assert_eq!(d.link_answer(b"\x01\x07", PEER, false, 5), Err(Error::Malformed));
+        assert!(d.binding().is_some());
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Removed), PEER, false, 6),
+            Ok(Outcome::Removed)
+        );
+        assert!(d.binding().is_none());
+    }
+
+    #[test]
+    fn a_failed_record_write_keeps_the_display_unpaired() {
+        let (memory, _, mut d) = fresh();
+        memory.borrow_mut().fail = true;
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1),
+            Err(Error::Storage)
+        );
+        assert!(d.binding().is_none());
+    }
+
+    #[test]
+    fn unbound_records_keep_the_earlier_layout() {
+        let (memory, _, mut d) = fresh();
+        d.unbind(0).unwrap();
+        let (stream, _) = stream(2);
+        d.accept(&stream, upload(1), 0).unwrap();
+        assert!(!String::from_utf8_lossy(&memory.borrow().bytes).contains("relay"));
+    }
+
+    #[test]
+    fn codes_are_six_digits_without_bias() {
+        assert_eq!(passkey(0), Some(0));
+        assert_eq!(passkey(1_234_567), Some(234_567));
+        assert_eq!(passkey(u32::MAX), None);
+        assert_eq!(passkey(u32::MAX - u32::MAX % 1_000_000 - 1), Some(999_999));
+        assert_eq!(passkey_text(42), "000 042");
+        assert_eq!(passkey_text(123_456), "123 456");
+    }
+    fn offer_for(seed: u8, revision: u64) -> (Vec<u8>, link::FrameOffer) {
+        let (bytes, fingerprint) = stream(seed);
+        let offer = link::FrameOffer {
+            revision,
+            fingerprint,
+            format: 3,
+            width: 800,
+            height: 480,
+            bytes: bytes.len() as u32,
+        };
+        (bytes, offer)
+    }
+
+    #[test]
+    fn a_delivered_frame_is_stored_like_an_upload() {
+        let (memory, flash, mut d) = fresh();
+        let (bytes, offer) = offer_for(3, 9);
+        assert_eq!(d.plan_offer(&offer), OfferPlan::Fetch);
+        let mut transfer = Transfer::new(offer).unwrap();
+        // Chunks must arrive in order and stay within the offer.
+        assert_eq!(transfer.push(1, &bytes[1..2]), Err(Error::Malformed));
+        while let Some(offset) = transfer.next() {
+            let start = offset as usize;
+            let end = bytes.len().min(start + 480);
+            transfer.push(offset, &bytes[start..end]).unwrap();
+        }
+        assert_eq!(transfer.push(bytes.len() as u32, &[0]), Err(Error::Malformed));
+        let (frame, state) = d.deliver(transfer, 1).unwrap();
+        assert_eq!((state.revision, state.fingerprint), (9, frame.fingerprint()));
+        let rebooted = boot(&memory, &flash);
+        assert_eq!(rebooted.stored().map(|s| s.revision), Some(9));
+        // The same pixels at a new revision are adopted without a transfer.
+        let adopted = link::FrameOffer { revision: 10, ..offer };
+        assert_eq!(d.plan_offer(&adopted), OfferPlan::Adopt);
+        let writes = flash.borrow().writes;
+        assert_eq!(d.adopt(&adopted).map(|s| s.revision), Ok(10));
+        assert_eq!(flash.borrow().writes, writes);
+        assert_eq!(d.stored().map(|s| s.revision), Some(10));
+    }
+
+    #[test]
+    fn bad_offers_and_streams_change_nothing() {
+        let (_, _, mut d) = fresh();
+        let (bytes, offer) = offer_for(4, 2);
+        assert_eq!(
+            d.plan_offer(&link::FrameOffer { width: 480, ..offer }),
+            OfferPlan::Refuse
+        );
+        assert_eq!(
+            d.plan_offer(&link::FrameOffer {
+                bytes: 300_000,
+                ..offer
+            }),
+            OfferPlan::Refuse
+        );
+        assert_eq!(d.adopt(&offer), Err(Error::Frame));
+        // Complete but wrong bytes fail verification and store nothing.
+        let mut transfer = Transfer::new(offer).unwrap();
+        let mut wrong = bytes.clone();
+        wrong[bytes.len() / 2] ^= 0xff;
+        transfer.push(0, &wrong).unwrap();
+        assert!(d.deliver(transfer, 1).is_err());
+        assert!(d.stored().is_none());
+        // An incomplete stream is refused.
+        let mut partial = Transfer::new(offer).unwrap();
+        partial.push(0, &bytes[..10]).unwrap();
+        assert_eq!(d.deliver(partial, 1).err(), Some(Error::Malformed));
+    }
+
+    #[test]
+    fn check_in_from_the_web_page_needs_a_relay() {
+        let (_, _, mut d) = fresh();
+        assert_eq!(call(&mut d, "POST", "checkin", "", b"", "", true).status, 404);
+        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1).unwrap();
+        let r = call(&mut d, "POST", "checkin", "", b"", "", true);
+        assert_eq!((r.status, r.action), (202, Action::CheckIn));
+        assert_eq!(call(&mut d, "POST", "checkin", "", b"", "", false).status, 401);
+    }
+
+    #[test]
+    fn removal_drops_the_relay_content() {
+        let (memory, flash, mut d) = fresh();
+        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1).unwrap();
+        let (bytes, offer) = offer_for(5, 3);
+        let mut transfer = Transfer::new(offer).unwrap();
+        transfer.push(0, &bytes).unwrap();
+        let (_, state) = d.deliver(transfer, 1).unwrap();
+        d.applied(state.fingerprint, Reason::Delivery).unwrap();
+        assert_eq!(
+            d.link_answer(&answer(RELAY, Status::Removed), PEER, false, 2),
+            Ok(Outcome::Removed)
+        );
+        let rebooted = boot(&memory, &flash);
+        assert!(rebooted.binding().is_none() && rebooted.stored().is_none() && rebooted.applied_state().is_none());
+    }
+}
+
+mod firmware_packages {
+    use crate::link::{FirmwareChoice, FirmwareError, FirmwareTransfer, firmware_choice};
+    use hopaganda_proto::{
+        firmware::{BLOCK_BYTES, encode_header},
+        link::FirmwareOffer,
+    };
+    use sha2::{Digest, Sha256};
+
+    fn image(bytes: usize) -> Vec<u8> {
+        (0..bytes).map(|i| (i * 7 % 253) as u8).collect()
+    }
+
+    fn package(image: &[u8], project: &str, version: &str) -> Vec<u8> {
+        let blocks: Vec<Vec<u8>> = image
+            .chunks(BLOCK_BYTES as usize)
+            .map(|b| miniz_oxide::deflate::compress_to_vec_zlib(b, 6))
+            .collect();
+        let lengths: Vec<u32> = blocks.iter().map(|b| b.len() as u32).collect();
+        let digest: [u8; 32] = Sha256::digest(image).into();
+        let mut out = encode_header("E1002", project, version, image.len() as u32, &digest, &lengths).unwrap();
+        out.extend(blocks.concat());
+        out
+    }
+
+    fn offer(package: &[u8]) -> FirmwareOffer<'static> {
+        FirmwareOffer {
+            version: "0.3.0",
+            bytes: package.len() as u32,
+            digest: Sha256::digest(package).into(),
+        }
+    }
+
+    /// Feed the package in link-sized chunks; returns the inflated image or the first error.
+    fn receive(package: &[u8], offer: &FirmwareOffer<'_>) -> Result<Vec<u8>, FirmwareError> {
+        let mut transfer = FirmwareTransfer::new(offer);
+        let mut image = Vec::new();
+        while let Some(offset) = transfer.next_offset() {
+            let end = package.len().min(offset as usize + 480);
+            for block in transfer.push(offset, &package[offset as usize..end])? {
+                assert!(block.len() <= BLOCK_BYTES as usize);
+                image.extend(block);
+            }
+        }
+        transfer.finish()?;
+        Ok(image)
+    }
+
+    #[test]
+    fn a_package_unpacks_to_its_image_block_by_block() {
+        let original = image(150_000);
+        let packed = package(&original, "hopaganda-display", "0.3.0");
+        assert_eq!(receive(&packed, &offer(&packed)), Ok(original));
+    }
+
+    #[test]
+    fn damaged_or_foreign_packages_are_refused() {
+        let original = image(70_000);
+        let packed = package(&original, "hopaganda-display", "0.3.0");
+        let right = offer(&packed);
+        // A flipped byte in the last block fails inflation or a digest.
+        let mut damaged = packed.clone();
+        let last = damaged.len() - 3;
+        damaged[last] ^= 0x40;
+        assert!(receive(&damaged, &right).is_err());
+        let foreign = package(&original, "hopaganda-relay", "0.3.0");
+        assert_eq!(
+            receive(&foreign, &offer(&foreign)),
+            Err(FirmwareError::Mismatch("project"))
+        );
+        let other = package(&original, "hopaganda-display", "0.3.1");
+        assert_eq!(receive(&other, &offer(&other)), Err(FirmwareError::Mismatch("version")));
+        let mut wrong = right;
+        wrong.digest[0] ^= 1;
+        assert_eq!(receive(&packed, &wrong), Err(FirmwareError::Digest("package")));
+        let mut transfer = FirmwareTransfer::new(&right);
+        assert_eq!(transfer.push(5, &packed[5..10]), Err(FirmwareError::Order));
+    }
+
+    #[test]
+    fn only_newer_versions_are_taken() {
+        assert_eq!(firmware_choice("0.2.0", "0.2.1", false), FirmwareChoice::Take);
+        assert_eq!(firmware_choice("0.2.0", "0.10.0", false), FirmwareChoice::Take);
+        assert_eq!(firmware_choice("0.2.0", "0.2.0", false), FirmwareChoice::NotNewer);
+        assert_eq!(firmware_choice("0.2.1", "0.2.0", false), FirmwareChoice::NotNewer);
+        assert_eq!(firmware_choice("0.2.0", "0.3.0-rc1", false), FirmwareChoice::NotNewer);
+        assert_eq!(firmware_choice("0.2.0", "0.2.1", true), FirmwareChoice::Refused);
+    }
+}
