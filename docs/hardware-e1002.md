@@ -55,6 +55,10 @@ Same unit, 2026-12-17/18, display 0.2.0 (uncommitted tree) with a relay 0.2.0:
 - Signal reports: the relay heard the display at −50 to −73 dBm and the display heard the relay at −52 to −76 dBm
   at bench distance, varying visit to visit.
 
+- Firmware through the relay over BLE, 2026-12-18, forced from a 0.2.2 build to 1.0.0 in maintenance at close range:
+  1,329,535 bytes in 212.5 s (6.3 kB/s). The new image restarted without a redraw, reached the relay at its first
+  check-in, confirmed itself and fetched the current frame.
+
 Open: sleep current, power loss during a slot write, rollback image, battery operation, range.
 
 Record board revision, firmware commit, ambient conditions, supply, test method and observed results. No measured sleep current, external power signal or transfer speed has been established.
