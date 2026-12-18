@@ -1,6 +1,6 @@
 # Contributor instructions for the E1002 sign
 
-This repository holds the 0.2 development firmware; see [bring-up](docs/bring-up.md) for builds and hardware checks. Read the current [milestone](https://github.com/sjm42/hopaganda-proto/blob/master/development/milestones.md) before implementation. Follow the [shared workflow](https://github.com/sjm42/hopaganda-proto/blob/master/development/collaboration.md) and [review checklist](https://github.com/sjm42/hopaganda-proto/blob/master/development/review.md). Offline, find the shared guides under the sibling `hopaganda-proto/development/` directory.
+This repository holds the display firmware, released as 1.0.0; see [bring-up](docs/bring-up.md) for builds and hardware checks. Read the current [milestone](https://github.com/sjm42/hopaganda-proto/blob/master/development/milestones.md) before implementation. Follow the [shared workflow](https://github.com/sjm42/hopaganda-proto/blob/master/development/collaboration.md) and [review checklist](https://github.com/sjm42/hopaganda-proto/blob/master/development/review.md). Offline, find the shared guides under the sibling `hopaganda-proto/development/` directory.
 
 ## Firmware requirements
 

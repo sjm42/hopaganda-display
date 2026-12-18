@@ -1,6 +1,6 @@
 # Bring-up and development use
 
-**0.2.0 development build.** What has been seen on one board is recorded under
+**1.0.0.** What has been seen on one board is recorded under
 [observed on hardware](hardware-e1002.md#observed-on-hardware). Every other item in [hardware checks](#hardware-checks)
 is open until it is recorded with a board revision, firmware commit and observation.
 

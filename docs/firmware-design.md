@@ -41,7 +41,7 @@ translation and screens. `src/device/` holds the ESP-IDF adapters.
   missing BUSY is reported as an error, not as completion.
 - **Wake** uses ESP-IDF reset and wake causes. Deep sleep keeps the last refresh time in RTC memory. A power-up or
   reset redraws once. Timer wakes redraw only when the maintenance refresh is due, counting failed attempts. Three
-  consecutive abnormal resets stop recovery redraws until a normal cycle completes. `min_redraw_s` takes effect with relay delivery in 0.2.
+  consecutive abnormal resets stop recovery redraws until a normal cycle completes. `min_redraw_s` takes effect with relay delivery, since 1.0.
 - **Wi-Fi** runs only during maintenance, with no NVS-persisted driver state.
 - **Time** comes from SNTP while maintenance Wi-Fi is joined, otherwise from the bound relay's `Welcome` on each
   check-in when the clock is unset or two seconds off. ESP-IDF keeps the clock through deep sleep, not through power

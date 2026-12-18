@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 1.0.0 (2026-12-19)
+
+The first release of the standalone system: relay, displays and no central service. Developed as 0.2.0.
 
 - `Hello` carries the relay's signal strength measured on the open link; the console check-in line, the diagnostics
   screen and the web Last link card show it.
