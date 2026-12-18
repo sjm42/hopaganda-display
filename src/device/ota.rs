@@ -155,7 +155,7 @@ pub(super) fn over_link(
         };
         for block in transfer.push(at, data).map_err(|e| anyhow::anyhow!("{e}"))? {
             if written == 0 {
-                check_image(&block, offer.version)?;
+                check_image(&block, offer.version, offer.build)?;
             }
             let write = millis();
             update.write(&block)?;
@@ -189,7 +189,7 @@ pub(super) fn over_link(
 }
 
 /// The first block must hold this project's application descriptor with the offered version.
-fn check_image(block: &[u8], version: &str) -> anyhow::Result<()> {
+fn check_image(block: &[u8], version: &str, build: Option<[u8; 32]>) -> anyhow::Result<()> {
     let info = EspFirmwareInfoLoad
         .fetch_native(block)
         .ok_or_else(|| anyhow::anyhow!("no application descriptor"))?;
@@ -200,6 +200,10 @@ fn check_image(block: &[u8], version: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
         name == env!("CARGO_PKG_NAME") && found == version,
         "Incompatible firmware: {name} {found}, offered as {version}"
+    );
+    anyhow::ensure!(
+        build.is_none_or(|b| b == info.app_desc.app_elf_sha256),
+        "Firmware build differs from the offer"
     );
     Ok(())
 }

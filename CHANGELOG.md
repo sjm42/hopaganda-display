@@ -16,9 +16,18 @@
   digests and the application descriptor match. The new image restarts without a redraw and confirms itself by
   reaching the relay; otherwise it rolls back and the package is refused from then on. The console prints the offer,
   progress every 10 % with the rate, and the flash time. `./make_ota_image` also writes `firmware-disp.hgfw`.
+- Builds: `Hello` carries the running image's ELF SHA-256. The boot line, firmware log lines, the diagnostics screen
+  and the web header show its first eight hex digits (the full hash in the header's tooltip and `build` in
+  `GET /status`). The display never takes a package of its own build, takes a forced offer of another build whatever
+  the versions, and checks that the image it writes carries the offered build.
+- The overview's Last link card shows the result and age on its main line, with the relay's signal and clock offset
+  on smaller lines below; an unset Time card explains itself the same way.
 - Check-ins from maintenance tell the relay so (link start reason 5).
-- Console lines carry the UTC wall-clock time like ESP-IDF's own (`(YY-MM-DD HH:MM:SS.sss)`), or the uptime until
-  the clock is set. ESP-IDF logs use log V2 with full system time.
+- The record digest covers the stored state bytes, so a record from before a newly added field still loads.
+- Every console line carries one time format: `(YYYY-MM-DD HH:MM:SS.sss)` in UTC, or `(up S.sss)` until the clock
+  is set. Our lines get it from the crate's `println!`/`eprintln!`. ESP-IDF's log lines (log V2), the Wi-Fi
+  libraries' and Rust `log` records are restamped by a print hook and a small logger that replaces `EspLogger`
+  (it keeps ESP-IDF's per-tag levels). Lines from before the hook, at boot, show milliseconds since boot.
 - The first check-in to reach the relay after failed ones prints `Check-in: relay reached again after N failed
   attempts` and logs a Relay reached again event.
 - Maintenance checks in at the configured interval too (not during an update), so content arrives while serviced.

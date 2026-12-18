@@ -141,6 +141,7 @@ impl<S: Store, F: Slots> Display<S, F> {
             battery_mv: None,
             start,
             relay_rssi_dbm,
+            build: self.build,
         }))
         .map_err(|_| Error::Malformed)
     }
@@ -348,20 +349,38 @@ pub fn passkey_text(code: u32) -> String {
 /// Whether to take firmware a relay offers.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FirmwareChoice {
+    /// A newer version.
     Take,
+    /// A forced offer of another build, for development.
+    Forced,
+    /// This display already runs that build.
+    Running,
     /// The same or an older version, or one that is not a plain `major.minor.patch`.
     NotNewer,
     /// This package was installed before and did not survive its trial.
     Refused,
 }
 
-pub fn firmware_choice(running: &str, offered: &str, refused: bool) -> FirmwareChoice {
-    if !(ota_allowed(running, offered) && !ota_allowed(offered, running)) {
+/// Whether to take an offered package. `running` and `build` describe this image. A forced offer is taken when the
+/// builds differ, whatever the versions; a package of the running build is never taken.
+pub fn firmware_choice(
+    running: &str,
+    build: Option<[u8; 32]>,
+    offer: &FirmwareOffer<'_>,
+    refused: bool,
+) -> FirmwareChoice {
+    let newer = ota_allowed(running, offer.version) && !ota_allowed(offer.version, running);
+    let forced = offer.force && build.is_some() && offer.build.is_some();
+    if build.is_some() && offer.build == build {
+        FirmwareChoice::Running
+    } else if !newer && !forced {
         FirmwareChoice::NotNewer
     } else if refused {
         FirmwareChoice::Refused
-    } else {
+    } else if newer {
         FirmwareChoice::Take
+    } else {
+        FirmwareChoice::Forced
     }
 }
 

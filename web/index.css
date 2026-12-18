@@ -253,6 +253,12 @@ small {
   display: block;
 }
 
+/* Detail lines under an overview card's value. */
+small.detail {
+  margin-top: 4px;
+  line-height: 1.35;
+}
+
 .device-id {
   font: bold 12px monospace;
   letter-spacing: 1px;

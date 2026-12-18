@@ -141,9 +141,11 @@ maintenance before that decision.
 
 An image from the relay ([display firmware](https://github.com/sjm42/hopaganda-proto/blob/master/development/display-ota.md))
 instead restarts without a redraw and checks in, up to three times. Reaching the relay with the panel driver up confirms
-it; otherwise it rolls back and the display refuses that package from then on. To try it, raise `version` in
-`Cargo.toml`, run `./make_ota_image`, serve `firmware-disp.hgfw` and set its URL on the relay's Displays tab with
-*Offer to displays* ticked. A display takes only a newer version, so a `rollback` package needs a raised version too.
+it; otherwise it rolls back and the display refuses that package from then on. To try it, run `./make_ota_image`,
+serve `firmware-disp.hgfw` and set its URL on the relay's Displays tab with *Update displays to this firmware*
+ticked. A display takes only a newer version, unless *Force* is ticked too: then it takes any build other than the one
+it runs, so development builds and `rollback` packages need no version bump. The boot line and the relay's visit line
+show the build (`build e17702dd`), so you can tell which image runs.
 
 ## Hardware checks
 

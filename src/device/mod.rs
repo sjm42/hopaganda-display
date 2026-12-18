@@ -363,6 +363,13 @@ pub fn run() -> anyhow::Result<()> {
     let ota = EspOta::new()?;
     let slot = ota.get_running_slot()?;
     let unverified = slot.state == SlotState::Unverified;
+    // The ELF SHA-256 from the application descriptor: every build has its own.
+    let build: Option<[u8; 32]> = slot
+        .firmware
+        .as_ref()
+        .and_then(|f| f.signature.as_ref())
+        .and_then(|s| s.as_slice().try_into().ok())
+        .filter(|b| *b != [0; 32]);
     drop(ota);
     let reset_reason = unsafe { sys::esp_reset_reason() };
     let (start, wake) = classify(reset_reason, unsafe { sys::esp_sleep_get_wakeup_cause() });
@@ -374,7 +381,8 @@ pub fn run() -> anyhow::Result<()> {
     let rtc_valid = RTC_MAGIC.load(Relaxed) == RTC_VALID;
     RTC_WAKES.fetch_add(1, Relaxed);
     println!(
-        "Hopaganda display {VERSION} IDF {} flash {flash_size} PSRAM {} slot {} start {wake}",
+        "Hopaganda display {VERSION} build {} IDF {} flash {flash_size} PSRAM {} slot {} start {wake}",
+        build.as_ref().map_or("unknown".into(), crate::short_build),
         idf_version(),
         unsafe { sys::esp_psram_get_size() },
         slot.label
@@ -415,9 +423,10 @@ pub fn run() -> anyhow::Result<()> {
     if let Err(error) = &loaded {
         eprintln!("Display record unavailable ({error:?}); running with defaults");
     }
-    let display = loaded
+    let mut display = loaded
         .or_else(|_| storage::restricted(id))
         .map_err(|e| anyhow::anyhow!("Storage: {e:?}"))?;
+    display.build = build;
     let sounds = display.settings().sounds;
 
     let mut board = Board::new(board::Pins {
@@ -758,20 +767,26 @@ impl Controller {
             .as_ref()
             .and_then(|n| nvs_text(n, FW_REFUSED))
             .is_some_and(|r| r == digest);
-        match link::firmware_choice(VERSION, offer.version, refused) {
-            link::FirmwareChoice::NotNewer => return None,
+        let build = d.with(|d| d.build);
+        let named = |version: &str, build: Option<[u8; 32]>| match build {
+            Some(b) => format!("{version} build {}", crate::short_build(&b)),
+            None => version.to_string(),
+        };
+        let offered = named(offer.version, offer.build);
+        let forced = match link::firmware_choice(VERSION, build, &offer, refused) {
+            link::FirmwareChoice::NotNewer | link::FirmwareChoice::Running => return None,
             link::FirmwareChoice::Refused => {
-                println!(
-                    "Firmware: relay offers {}, which failed its trial here; skipped",
-                    offer.version
-                );
+                println!("Firmware: relay offers {offered}, which failed its trial here; skipped");
                 return None;
             }
-            link::FirmwareChoice::Take => {}
-        }
+            link::FirmwareChoice::Take => false,
+            link::FirmwareChoice::Forced => true,
+        };
         println!(
-            "Firmware: relay offers {} ({} bytes); updating from {VERSION}",
-            offer.version, offer.bytes
+            "Firmware: relay offers {offered} ({} bytes{}); updating from {}",
+            offer.bytes,
+            if forced { ", forced" } else { "" },
+            named(VERSION, build)
         );
         d.with(|d| d.event(seconds(), "Firmware update from relay started"));
         d.status.ota.store(1, Relaxed);

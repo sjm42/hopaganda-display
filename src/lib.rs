@@ -103,10 +103,19 @@ struct Snapshot {
     relay: Option<link::Binding>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct Archive {
     state: Snapshot,
+    sha256: [u8; 32],
+}
+
+/// An archive as read: the digest covers the state exactly as it was written. Decoding and re-encoding would add
+/// fields newer firmware knows with their defaults, and an older record would no longer match its digest.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredArchive<'a> {
+    #[serde(borrow)]
+    state: &'a serde_json::value::RawValue,
     sha256: [u8; 32],
 }
 
@@ -136,6 +145,13 @@ pub struct Display<S, F> {
     events: VecDeque<(u64, &'static str)>,
     /// The stored frame failed verification since boot. Request a complete frame irrespective of revision.
     pub corrupt: bool,
+    /// The running image's ELF SHA-256, as its application descriptor carries it. Set by the device after opening.
+    pub build: Option<[u8; 32]>,
+}
+
+/// The first four bytes of a build in hex: what consoles and pages show, as the ESP-IDF boot log prints it.
+pub fn short_build(build: &[u8; 32]) -> String {
+    hex(&build[..4])
 }
 
 impl<S: Store, F: Slots> Display<S, F> {
@@ -157,6 +173,7 @@ impl<S: Store, F: Slots> Display<S, F> {
             state,
             events: VecDeque::new(),
             corrupt: false,
+            build: None,
         };
         if let Some(bytes) = record {
             display.state = display.verify(bytes)?;
@@ -204,10 +221,11 @@ impl<S: Store, F: Slots> Display<S, F> {
         if data.len() > MAX_ARCHIVE {
             return Err(Error::TooLarge);
         }
-        let Archive { state, sha256 } = serde_json::from_slice(data)?;
-        if digest(&serde_json::to_vec(&state)?) != sha256 {
+        let stored: StoredArchive<'_> = serde_json::from_slice(data)?;
+        if digest(stored.state.get().as_bytes()) != stored.sha256 {
             return Err(Error::Integrity);
         }
+        let state: Snapshot = serde_json::from_str(stored.state.get())?;
         if state.schema != SCHEMA
             || state.model != MODEL
             || state.device != self.id.to_string()
@@ -348,7 +366,8 @@ impl<S: Store, F: Slots> Display<S, F> {
 
     /// Diagnostic text for the local screen. No secrets.
     pub fn diagnostics(&self, extra: &[String]) -> Vec<String> {
-        let mut lines = vec![format!("ID {}", self.id), format!("Firmware {VERSION}")];
+        let build = self.build.map(|b| format!(" {}", short_build(&b))).unwrap_or_default();
+        let mut lines = vec![format!("ID {}", self.id), format!("Firmware {VERSION}{build}")];
         lines.extend(extra.iter().cloned());
         match (&self.state.frame, self.corrupt) {
             (_, true) => lines.push("Image: invalid, needs resend".into()),

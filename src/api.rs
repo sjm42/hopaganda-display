@@ -132,7 +132,8 @@ impl<S: Store, F: Slots> Display<S, F> {
     fn status_value(&self, r: &Request<'_>, admin: bool) -> Value {
         let s = &self.state.settings;
         json!({
-            "firmware":VERSION, "device":self.id.to_string(), "model":crate::MODEL, "uptime_s":r.uptime,
+            "firmware":VERSION, "build":self.build.map(|b| hex(&b)),
+            "device":self.id.to_string(), "model":crate::MODEL, "uptime_s":r.uptime,
             "frame":self.state.frame.as_ref().map(|f| json!({"revision":f.revision,"bytes":f.bytes,
                 "fingerprint":hex(&f.fingerprint)})),
             "corrupt":self.corrupt,

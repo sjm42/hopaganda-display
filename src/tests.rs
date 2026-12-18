@@ -408,6 +408,8 @@ mod relay_link {
             (None, None, link::Start::PowerUp)
         );
         assert_eq!(hello.relay_rssi_dbm, Some(-70));
+        assert_eq!(hello.build, None);
+        d.build = Some([0x5a; 32]);
 
         let (stream, fingerprint) = stream(1);
         d.accept(&stream, upload(5), 0).unwrap();
@@ -422,6 +424,7 @@ mod relay_link {
         );
         assert_eq!(hello.applied.map(|s| s.revision), Some(5));
         assert_eq!(hello.start, link::Start::Timer);
+        assert_eq!(hello.build, Some([0x5a; 32]));
         // A corrupt stored frame is not offered as current.
         d.corrupt = true;
         let bytes = d.hello(crate::link::start(Start::Timer), None).unwrap();
@@ -696,6 +699,8 @@ mod firmware_packages {
             version: "0.3.0",
             bytes: package.len() as u32,
             digest: Sha256::digest(package).into(),
+            build: None,
+            force: false,
         }
     }
 
@@ -747,11 +752,60 @@ mod firmware_packages {
 
     #[test]
     fn only_newer_versions_are_taken() {
-        assert_eq!(firmware_choice("0.2.0", "0.2.1", false), FirmwareChoice::Take);
-        assert_eq!(firmware_choice("0.2.0", "0.10.0", false), FirmwareChoice::Take);
-        assert_eq!(firmware_choice("0.2.0", "0.2.0", false), FirmwareChoice::NotNewer);
-        assert_eq!(firmware_choice("0.2.1", "0.2.0", false), FirmwareChoice::NotNewer);
-        assert_eq!(firmware_choice("0.2.0", "0.3.0-rc1", false), FirmwareChoice::NotNewer);
-        assert_eq!(firmware_choice("0.2.0", "0.2.1", true), FirmwareChoice::Refused);
+        let plain = |version| FirmwareOffer {
+            version,
+            bytes: 1,
+            digest: [0; 32],
+            build: None,
+            force: false,
+        };
+        let choice = |running, version, refused| firmware_choice(running, None, &plain(version), refused);
+        assert_eq!(choice("0.2.0", "0.2.1", false), FirmwareChoice::Take);
+        assert_eq!(choice("0.2.0", "0.10.0", false), FirmwareChoice::Take);
+        assert_eq!(choice("0.2.0", "0.2.0", false), FirmwareChoice::NotNewer);
+        assert_eq!(choice("0.2.1", "0.2.0", false), FirmwareChoice::NotNewer);
+        assert_eq!(choice("0.2.0", "0.3.0-rc1", false), FirmwareChoice::NotNewer);
+        assert_eq!(choice("0.2.0", "0.2.1", true), FirmwareChoice::Refused);
+        // Forced offers go by build, whatever the versions.
+        let (mine, other) = (Some([1; 32]), Some([2; 32]));
+        let forced = |version, build| FirmwareOffer {
+            build,
+            force: true,
+            ..plain(version)
+        };
+        assert_eq!(
+            firmware_choice("0.2.2", mine, &forced("0.2.2", other), false),
+            FirmwareChoice::Forced
+        );
+        assert_eq!(
+            firmware_choice("0.2.2", mine, &forced("0.2.0", other), false),
+            FirmwareChoice::Forced
+        );
+        assert_eq!(
+            firmware_choice("0.2.2", mine, &forced("0.3.0", other), false),
+            FirmwareChoice::Take
+        );
+        // Never the running build, never a refused package, and no forcing without knowing our own build.
+        assert_eq!(
+            firmware_choice("0.2.2", mine, &forced("0.2.2", mine), false),
+            FirmwareChoice::Running
+        );
+        assert_eq!(
+            firmware_choice("0.2.2", mine, &forced("0.2.2", other), true),
+            FirmwareChoice::Refused
+        );
+        assert_eq!(
+            firmware_choice("0.2.2", None, &forced("0.2.2", other), false),
+            FirmwareChoice::NotNewer
+        );
+        // Without force a build only stops a reinstall.
+        let unforced = FirmwareOffer {
+            force: false,
+            ..forced("0.3.0", mine)
+        };
+        assert_eq!(
+            firmware_choice("0.2.2", mine, &unforced, false),
+            FirmwareChoice::Running
+        );
     }
 }

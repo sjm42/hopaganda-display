@@ -242,8 +242,15 @@ async function refresh() {
   showSession(status);
   if (active !== "overview") return;
   const system = status.system ?? {};
-  el("device").textContent = `DISPLAY ${status.device} / v${status.firmware}` + (system.slot ? ` / ${system.slot}` : "");
+  // The build is the image's ELF SHA-256; the first eight digits match the boot log and the relay's console.
+  const build = status.build ? ` build ${status.build.slice(0, 8)}` : "";
+  el("device").textContent = `DISPLAY ${status.device} / v${status.firmware}${build}`
+    + (system.slot ? ` / ${system.slot}` : "");
+  el("device").title = status.build ? `Build (ELF SHA-256) ${status.build}` : "";
   const shown = status.applied ? `Revision ${status.applied.revision} (${status.applied.reason})` : "Local screen";
+  const offset = system.relay_clock_ms;
+  const relayClock = offset != null
+    && `Relay clock ${offset >= 0 ? "+" : "−"}${(Math.abs(offset) / 1000).toFixed(1)} s vs ${system.relay_clock_vs}`;
   const metrics = {
     Network: system.setup_ap ? "Setup AP" : system.wifi ? "Connected" : "Connecting",
     Address: system.ip ?? "—",
@@ -254,11 +261,14 @@ async function refresh() {
     Relay: status.relay ? `Paired · ${status.relay.id}` : "Not paired",
     "Last link": system.link_ago_s == null
       ? "None since power-up"
-      : [system.link, `${duration(system.link_ago_s)} ago`, system.link_rssi_dbm != null && `relay ${system.link_rssi_dbm} dBm`,
-        system.relay_clock_ms != null
-          && `relay clock ${system.relay_clock_ms >= 0 ? "+" : "−"}${(Math.abs(system.relay_clock_ms) / 1000).toFixed(1)} s vs ${system.relay_clock_vs}`]
-        .filter(Boolean).join(" · "),
-    Time: system.utc ? clockText(system.utc) : "Not set · NTP or a relay check-in sets it",
+      : {
+        value: `${capitalized(system.link ?? "?")} · ${duration(system.link_ago_s)} ago`,
+        details: [
+          system.link_rssi_dbm != null && `Relay signal ${String(system.link_rssi_dbm).replace("-", "−")} dBm`,
+          relayClock,
+        ],
+      },
+    Time: system.utc ? clockText(system.utc) : { value: "Not set", details: ["NTP or a relay check-in sets it"] },
     Start: system.wake ?? "—",
     Update: system.ota < 0 ? "Failed" : system.ota ? "Downloading" : "Idle",
   };
@@ -266,14 +276,21 @@ async function refresh() {
     ? `Paired with relay ${status.relay.id} at ${status.relay.address}. A check-in also fetches new content.`
     : "Not paired. Press GREEN on the display to pair with a relay.";
   el("checkin").hidden = !status.relay;
+  // A metric is its value, or a value with detail lines shown smaller below it.
   el("cards").replaceChildren(...Object.entries(metrics).map(([name, metric]) => {
     const card = document.createElement("article");
     const label = document.createElement("small");
     const value = document.createElement("strong");
     card.className = "panel";
     label.textContent = name;
-    value.textContent = metric;
+    value.textContent = metric.value ?? metric;
     card.append(label, value);
+    for (const line of (metric.details ?? []).filter(Boolean)) {
+      const detail = document.createElement("small");
+      detail.className = "detail";
+      detail.textContent = line;
+      card.append(detail);
+    }
     return card;
   }));
   if (system.restricted) {
@@ -284,6 +301,11 @@ async function refresh() {
     const events = await api("events");
     el("events").textContent = events.reverse().map(([uptime, text]) => `${uptime}s  ${text}`).join("\n");
   }
+}
+
+/** Link results arrive as lower-case phrases: start them in upper case, and write "ok" as "OK". */
+function capitalized(text) {
+  return /^ok\b/.test(text) ? `OK${text.slice(2)}` : text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 async function show(id) {
