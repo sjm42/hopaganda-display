@@ -108,7 +108,9 @@ impl Link {
                 length = sys::ble_gap_set_data_len(handle, 251, 2120) == 0;
             }
         }
-        println!("BLE: asked for a fast link: interval {interval}, 2M PHY {phy}, long packets {length}");
+        if !(interval && phy && length) {
+            println!("BLE: fast link only in part: interval {interval}, 2M PHY {phy}, long packets {length}");
+        }
     }
 
     /// How strongly this display receives the relay, from the controller's latest packet on the link.
@@ -117,11 +119,18 @@ impl Link {
     }
 }
 
-impl Drop for Link {
-    fn drop(&mut self) {
+impl Link {
+    /// Disconnect if still connected, as dropping does: a link whose exchange failed is closed before a new one opens.
+    pub fn close(&mut self) {
         if self.client.connected() {
             let _ = self.client.disconnect();
         }
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

@@ -149,6 +149,16 @@ mod device {
 
     impl log::Log for Logger {
         fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+            // esp32-nimble narrates every GATT step and warns about events it does not handle; the crate's own lines
+            // say what a link did.
+            if metadata.target().starts_with("esp32_nimble") {
+                return metadata.level() <= log::Level::Error;
+            }
+            // esp-idf-svc announces each driver, service and event loop it starts and drops; the crate says what the
+            // network did.
+            if metadata.target().starts_with("esp_idf_svc") {
+                return metadata.level() <= log::Level::Warn;
+            }
             let Ok(tag) = CString::new(metadata.target()) else {
                 return true;
             };
@@ -175,6 +185,19 @@ mod device {
 
     /// Restamp ESP-IDF's log output and take Rust's `log` records. Call first in `main`.
     pub fn install() {
+        // NimBLE logs each GATT procedure at info level, and the Wi-Fi libraries each state change, buffer and
+        // calibration step; keep their warnings and errors. The crate prints its own `Wi-Fi:` lines.
+        for tag in [
+            c"NimBLE",
+            c"wifi",
+            c"wifi_init",
+            c"phy_init",
+            c"pp",
+            c"net80211",
+            c"esp_netif_handlers",
+        ] {
+            unsafe { sys::esp_log_level_set(tag.as_ptr(), sys::esp_log_level_t_ESP_LOG_WARN) };
+        }
         let previous = unsafe { sys::esp_log_set_vprintf(Some(print)) };
         PREVIOUS.store(previous.map_or(0, |f| f as usize), SeqCst);
         if log::set_logger(&LOGGER).is_ok() {

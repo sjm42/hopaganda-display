@@ -26,6 +26,12 @@ impl Store for Nvs {
             check(sys::nvs_commit(handle))
         }
     }
+
+    fn salt(&mut self) -> [u8; 16] {
+        let mut salt = [0; 16];
+        unsafe { sys::esp_fill_random(salt.as_mut_ptr().cast(), salt.len()) };
+        salt
+    }
 }
 
 fn check(code: i32) -> Result<()> {

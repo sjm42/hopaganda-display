@@ -377,6 +377,7 @@ struct Controller {
     board: Board,
     epd: Option<Epd>,
     charger: charger::Charger,
+    battery: battery::Battery,
     maintenance: Option<EspDefaultNvs>,
     modem: Option<esp_idf_svc::hal::modem::Modem<'static>>,
     actions: Receiver<Action>,
@@ -387,6 +388,11 @@ struct Controller {
     delivered: bool,
     /// Maintenance is running: check-ins say so in `Hello`.
     maintaining: bool,
+    /// Something the relay should hear about changed since the last check-in, such as the content on the panel.
+    /// Reported at once with another check-in: reconnecting costs little before sleep.
+    report_due: bool,
+    /// The relay asked this display to enter maintenance after this check-in.
+    enter_maintenance: bool,
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -467,7 +473,12 @@ pub fn run() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("Storage: {e:?}"))?;
     display.build = build;
     // Before the radio or the panel load the battery.
-    display.battery_mv = battery::read(p.adc1, p.pins.gpio1, p.pins.gpio21);
+    let mut battery = battery::Battery {
+        adc: p.adc1,
+        pin: p.pins.gpio1,
+        enable: p.pins.gpio21,
+    };
+    display.battery_mv = battery.read();
     let mut charger = charger::Charger::new(p.i2c0, p.pins.gpio39, p.pins.gpio40);
     display.power = charger.read();
     match display.battery_mv {
@@ -554,7 +565,8 @@ pub fn run() -> anyhow::Result<()> {
             unverified_image: unverified,
             relay_trial: ble_trial,
             bound: d.binding().is_some(),
-            settings: d.settings(),
+            low_battery: policy::low_battery(d.battery_mv, d.power),
+            settings: &d.settings(),
         };
         let plan = policy::plan(&ctx);
         (plan, policy::checks_in(&ctx, plan))
@@ -569,6 +581,7 @@ pub fn run() -> anyhow::Result<()> {
         board,
         epd,
         charger,
+        battery,
         maintenance,
         modem: Some(p.modem),
         actions: rx,
@@ -577,6 +590,8 @@ pub fn run() -> anyhow::Result<()> {
         start,
         delivered: false,
         maintaining: false,
+        report_due: false,
+        enter_maintenance: false,
     };
     let mut plan = plan;
     if let Some(trial) = trial.filter(|_| ble_trial) {
@@ -591,6 +606,15 @@ pub fn run() -> anyhow::Result<()> {
         // The delivered frame is the best image and is already on the panel.
         plan = Plan::Sleep;
     }
+    if std::mem::take(&mut controller.enter_maintenance) {
+        // Asked by the relay at a check-in of this wake. The panel keeps its content: nobody need be there to read an
+        // access screen, and the relay's display list links to the page.
+        plan = match plan {
+            Plan::Sleep => Plan::Maintenance(None),
+            Plan::Show(Screen::Best, reason) => Plan::Maintenance(Some(reason)),
+            other => other,
+        };
+    }
     controller.execute(plan, gesture == policy::Gesture::Maintenance)
 }
 
@@ -598,7 +622,14 @@ impl Controller {
     fn execute(&mut self, plan: Plan, announce: bool) -> anyhow::Result<()> {
         match plan {
             Plan::Show(screen, reason) => self.show(screen, reason),
-            Plan::CheckIn => self.execute_link_press(),
+            Plan::CheckIn => {
+                self.execute_link_press();
+                if std::mem::take(&mut self.enter_maintenance) {
+                    // Green answered by a maintenance request: someone stands at the display, so show the access
+                    // screen.
+                    return self.execute(Plan::Maintenance(None), true);
+                }
+            }
             Plan::Enroll => self.enroll(),
             Plan::ConfirmReset => {
                 println!("Factory reset: press green within 8 s to confirm");
@@ -631,6 +662,7 @@ impl Controller {
             }
             Plan::Sleep => {}
         }
+        self.report();
         self.sleep()
     }
 
@@ -737,9 +769,61 @@ impl Controller {
         }
     }
 
+    /// Read the battery again during maintenance, on battery power only. The radio draws current, so the reading is a
+    /// little low; it decides only whether a display without a relay stays awake.
+    fn refresh_battery(&mut self) {
+        if self.device.with(|d| d.power.is_some_and(Power::external)) {
+            return;
+        }
+        if let Some(mv) = self.battery.read() {
+            let crossed = self.device.with(|d| {
+                let before = policy::low_battery(d.battery_mv, d.power);
+                d.battery_mv = Some(mv);
+                !before && policy::low_battery(d.battery_mv, d.power)
+            });
+            if crossed {
+                println!("Battery: {mv} mV is low");
+                self.device.with(|d| d.event(seconds(), "Battery low"));
+            }
+        }
+    }
+
+    /// Check in with the bound relay, then report back at once what the visit changed, such as a delivered frame
+    /// now on the panel: another visit right after it, up to two. Returns the last answer, or `None` when none came.
+    fn check_in(&mut self) -> Option<link::Outcome> {
+        self.report_due = false;
+        let mut outcome = self.visit()?;
+        for _ in 0..2 {
+            if outcome != link::Outcome::Known || !std::mem::take(&mut self.report_due) {
+                break;
+            }
+            println!("Check-in: reporting back");
+            match self.visit() {
+                Some(next) => outcome = next,
+                None => break,
+            }
+        }
+        Some(outcome)
+    }
+
+    /// Report a change with a check-in now, when one is due and a relay is bound. Not during an HTTP update, which
+    /// shares the radio.
+    fn report(&mut self) {
+        if !self.report_due {
+            return;
+        }
+        if self.device.with(|d| d.binding().is_none()) || self.device.status.ota.load(Relaxed) == 1 {
+            self.report_due = false;
+            return;
+        }
+        if self.check_in() == Some(link::Outcome::Removed) {
+            self.show(Screen::Best, Reason::Manual);
+        }
+    }
+
     /// Greet the bound relay and take any new content. A delivered frame is refreshed after the link closes.
     /// Returns what the greeting's answer meant, or `None` when no answer arrived.
-    fn check_in(&mut self) -> Option<link::Outcome> {
+    fn visit(&mut self) -> Option<link::Outcome> {
         self.refresh_power();
         let d = self.device.clone();
         let binding = d.with(|d| d.binding().cloned())?;
@@ -787,6 +871,8 @@ impl Controller {
         if matches!(outcome, link::Outcome::Known | link::Outcome::Enrolled) {
             adopt_relay_time(&answer);
             self.remember_utc_offset(&answer);
+            // Before content and firmware: a new image starts with the relay's settings already in place.
+            self.take_settings(&mut link, &answer);
         }
         remember_link(match outcome {
             link::Outcome::Known | link::Outcome::Enrolled => 1,
@@ -820,6 +906,53 @@ impl Controller {
             self.delivered = true;
         }
         Some(outcome)
+    }
+
+    /// Follow the settings a relay's `Welcome` names: drop local values when it asks, and fetch its record when it
+    /// differs from the one held. Sounds change at once; Wi-Fi and the hostname at the next maintenance start; the
+    /// rest at the next decision that reads them.
+    fn take_settings(&mut self, link: &mut ble::Link, answer: &[u8]) {
+        use hopaganda_proto::link::{Request as Ask, encode_request};
+        let Some(offer) = link::settings_offer(answer) else {
+            return;
+        };
+        let d = self.device.clone();
+        if offer.maintenance && !self.maintaining {
+            println!("Maintenance: the relay asks for it");
+            d.with(|d| d.event(seconds(), "Maintenance requested by the relay"));
+            self.enter_maintenance = true;
+        }
+        if d.status.pending.load(Relaxed) {
+            // An image on trial leaves the record as older firmware reads it, so a rollback still finds it.
+            println!("Settings: relay settings wait until this image is confirmed");
+            return;
+        }
+        if offer.reset_local && d.with(|d| d.drop_local_settings(seconds())).is_err() {
+            eprintln!("Settings: cannot drop local values");
+        }
+        let before = d.with(|d| d.settings_state());
+        if d.with(|d| d.settings_wanted(&offer)) {
+            let fetched = encode_request(&Ask::Settings)
+                .ok()
+                .and_then(|ask| link.request(&ask).ok());
+            match fetched.map(|record| d.with(|d| d.take_relay_settings(&record, seconds()))) {
+                Some(Ok(())) => println!("Settings: took the relay's record"),
+                Some(Err(e)) => eprintln!("Settings: relay record not taken ({e:?})"),
+                None => eprintln!("Settings: relay record not received"),
+            }
+        }
+        self.board.sounds = d.with(|d| d.settings().sounds);
+        if d.with(|d| d.settings_state()) != before {
+            // Greet again on the same link, so the relay sees the settings now held.
+            let start = self.link_start();
+            let greeting = d.with(|d| d.hello(start, link.rssi())).ok();
+            if let Some(answer) = greeting.and_then(|hello| link.request(&hello).ok()) {
+                let outcome = d.with(|d| d.link_answer(&answer, link.peer, false, seconds()));
+                if outcome != Ok(link::Outcome::Known) {
+                    println!("Settings: report answered {outcome:?}");
+                }
+            }
+        }
     }
 
     fn link_start(&self) -> hopaganda_proto::link::Start {
@@ -952,19 +1085,23 @@ impl Controller {
             Ok(Answer::Offer(offer)) => offer,
             Ok(Answer::Current) => return None,
             other => {
-                println!("Sync: unexpected answer {other:?}");
+                println!("Content: unexpected answer {other:?}");
                 return None;
             }
         };
         match d.with(|d| d.plan_offer(&offer)) {
             link::OfferPlan::Refuse => {
+                println!("Content: revision {} does not suit this panel; refused", offer.revision);
                 d.with(|d| d.event(seconds(), "Relay offered an unsuitable frame"));
                 None
             }
             link::OfferPlan::Adopt => {
                 let state = d.with(|d| d.adopt(&offer)).ok()?;
                 let _ = link.request(&encode(Ask::Stored(state))?);
-                println!("Sync: adopted revision {} for identical pixels", offer.revision);
+                println!(
+                    "Content: revision {} has the pixels already stored; adopted",
+                    offer.revision
+                );
                 None
             }
             link::OfferPlan::Fetch => {
@@ -980,7 +1117,7 @@ impl Controller {
                         match hopaganda_proto::link::decode_response(&answer) {
                             Ok(Answer::Chunk { offset, data }) => transfer.push(offset, data).ok()?,
                             other => {
-                                println!("Fetch: {other:?} at {offset}");
+                                println!("Content: relay answered {other:?} at byte {offset}");
                                 return None;
                             }
                         }
@@ -989,13 +1126,20 @@ impl Controller {
                     Some(())
                 })();
                 if fetched.is_none() {
+                    println!("Content: transfer of revision {} failed", offer.revision);
                     remember_link(11);
                     d.with(|d| d.event(seconds(), "Content transfer failed"));
                     return None;
                 }
-                println!("Sync: fetched {} bytes in {} ms", offer.bytes, millis() - began);
+                println!(
+                    "Content: revision {} fetched, {} bytes in {} ms",
+                    offer.revision,
+                    offer.bytes,
+                    millis() - began
+                );
                 let delivered = d.with(|d| d.deliver(transfer, seconds()));
                 let Ok((frame, state)) = delivered else {
+                    println!("Content: revision {} failed verification", offer.revision);
                     remember_link(11);
                     d.with(|d| d.event(seconds(), "Delivered frame failed verification"));
                     return None;
@@ -1068,6 +1212,7 @@ impl Controller {
                         enrolled = true;
                         adopt_relay_time(&answer);
                         self.remember_utc_offset(&answer);
+                        self.take_settings(&mut link, &answer);
                         // Take the relay's content on the same link, so the panel goes straight to it.
                         delivered = self.sync(&mut link);
                         break 'enroll;
@@ -1219,14 +1364,19 @@ impl Controller {
                 }
                 RTC_LOCAL_SCREEN.store(fingerprint.is_none(), Relaxed);
                 println!("Panel refreshed in {ms} ms ({reason:?})");
-                self.device.with(|d| {
+                let applied = |d: &Display<Nvs, Partition>| d.applied_state().map(|a| (a.fingerprint, a.revision));
+                let changed = self.device.with(|d| {
                     d.event(seconds(), "Panel refreshed");
+                    let before = applied(d);
                     if let Some(fingerprint) = fingerprint
                         && d.applied(fingerprint, reason).is_err()
                     {
                         d.event(seconds(), "Applied state not saved");
                     }
+                    applied(d) != before
                 });
+                // The relay learns what the panel shows at once, not at the next check-in.
+                self.report_due |= changed;
             }
             Err(error) => {
                 eprintln!("Panel refresh failed: {error:?}");
@@ -1277,6 +1427,7 @@ impl Controller {
             if seconds() >= next_power {
                 next_power = seconds() + POWER_POLL_S;
                 self.refresh_power();
+                self.refresh_battery();
             }
             s.stack.store(
                 unsafe { sys::uxTaskGetStackHighWaterMark(std::ptr::null_mut()) } as u32,
@@ -1308,7 +1459,21 @@ impl Controller {
                     self.execute_link_press();
                     next_checkin = seconds() + interval();
                 }
+                Ok(Action::Report) => self.report_due = true,
                 _ => {}
+            }
+            // The page's address on station Wi-Fi, never the setup network's. A new or lost address is reported, so the
+            // relay links to the page within seconds.
+            let address = match d.ip() {
+                Some(IpAddr::V4(ip)) if s.network_ready.load(Relaxed) && !s.setup_ap.load(Relaxed) => Some(ip.octets()),
+                _ => None,
+            };
+            if d.with(|r| std::mem::replace(&mut r.address, address)) != address {
+                self.report_due = true;
+            }
+            if self.report_due && s.ota.load(Relaxed) != 1 {
+                self.report();
+                next_checkin = seconds() + interval();
             }
             // Never during an update: the radio is shared and the download must not stall.
             if seconds() >= next_checkin && s.ota.load(Relaxed) != 1 {
@@ -1378,9 +1543,14 @@ impl Controller {
                 s.http_listening.store(false, Relaxed);
                 leave = true;
             }
-            let (stay, idle) = self
-                .device
-                .with(|r| (r.settings().stay_awake, r.settings().maintenance_idle_s));
+            let (stay, idle) = self.device.with(|r| {
+                let settings = r.settings();
+                let low = policy::low_battery(r.battery_mv, r.power);
+                (
+                    policy::stays_awake(&settings, r.binding().is_some(), low),
+                    settings.maintenance_idle_s,
+                )
+            });
             let quiet = (seconds() as u32).saturating_sub(d.last_activity.load(Relaxed));
             if s.ota.load(Relaxed) != 1 && !stay && quiet >= idle && seconds() - started >= u64::from(idle) {
                 println!("Maintenance idle; leaving");
@@ -1411,15 +1581,25 @@ impl Controller {
         if RTC_LOCAL_SCREEN.load(Relaxed) && !green {
             self.show(Screen::Best, Reason::Manual);
         }
+        // The page is gone: tell the relay, so it stops linking to it. Green checks in anyway.
+        if d.with(|r| r.address.take()).is_some() && !green {
+            self.report_due = true;
+        }
+        self.report();
         self.maintaining = false;
         Ok(green)
     }
 
     fn sleep(&mut self) -> ! {
         self.refresh_power();
-        let (settings, external) = self
-            .device
-            .with(|d| (d.settings().clone(), d.power.is_some_and(Power::external)));
+        let (settings, external, button_only) = self.device.with(|d| {
+            let low = policy::low_battery(d.battery_mv, d.power);
+            (
+                d.settings(),
+                d.power.is_some_and(Power::external),
+                policy::button_wake_only(d.binding().is_some(), low),
+            )
+        });
         let seconds = policy::sleep_seconds(
             &settings,
             external,
@@ -1442,7 +1622,11 @@ impl Controller {
             wait(20);
         }
         self.board.led(false);
-        println!("Deep sleep for {seconds} s");
+        if button_only {
+            println!("Deep sleep until a button: the battery is low and there is no relay to check in with");
+        } else {
+            println!("Deep sleep for {seconds} s");
+        }
         wait(50);
         unsafe {
             let mask = (1u64 << board::GREEN) | (1u64 << board::MIDDLE) | (1u64 << board::LEFT);
@@ -1455,7 +1639,9 @@ impl Controller {
                 sys::esp_sleep_pd_option_t_ESP_PD_OPTION_ON,
             );
             sys::esp_sleep_enable_ext1_wakeup_io(mask, sys::esp_sleep_ext1_wakeup_mode_t_ESP_EXT1_WAKEUP_ANY_LOW);
-            sys::esp_sleep_enable_timer_wakeup(seconds * 1_000_000);
+            if !button_only {
+                sys::esp_sleep_enable_timer_wakeup(seconds * 1_000_000);
+            }
             sys::esp_deep_sleep_start()
         }
     }

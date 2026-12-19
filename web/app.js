@@ -148,19 +148,62 @@ function addNetworkProfile(index) {
   el("networks").append(profile);
 }
 
+const SOURCE_TEXT = { local: "local", relay: "from relay", default: "default" };
+
+/** Mark where each setting comes from, with ↺ beside local ones. */
+function showSources(config) {
+  const sources = config.sources ?? {};
+  for (const key of [...settingFields, "profiles"]) {
+    let marker = document.querySelector(`.source[data-source="${key}"]`);
+    if (!marker && key !== "profiles") {
+      marker = document.createElement("span");
+      marker.className = "source";
+      marker.dataset.source = key;
+      const field = el(key);
+      const label = field.closest("label");
+      if (field.type === "checkbox") label.append(marker);
+      else label.insertBefore(marker, field);
+    }
+    if (!marker) continue;
+    const source = sources[key] ?? "default";
+    marker.dataset.state = source;
+    marker.textContent = source === "default" && config.relay_settings ? "default" : SOURCE_TEXT[source] ?? source;
+    if (source === "local") {
+      const reset = document.createElement("button");
+      reset.type = "button";
+      reset.textContent = "↺";
+      reset.title = config.relay_settings ? "Follow the relay again" : "Use the default again";
+      reset.onclick = handle(async () => {
+        await api("settings/inherit", "POST", { fields: [key] });
+        notify("Setting follows again");
+        await loadConfig();
+      });
+      marker.append(reset);
+    }
+  }
+  // The Wi-Fi list is one setting: mark it on the first network only.
+  document.querySelectorAll('.source[data-source="profiles"]').forEach((m, i) => { m.hidden = i > 0; });
+  el("inherit-all").textContent = config.relay_settings ? "Use relay" : "Use defaults";
+}
+
 async function loadConfig() {
   const config = await api("settings");
   el("config").reset();
   for (const key of settingFields) {
     const field = el(key);
-    if (!(key in config)) continue;
+    if (!(key in config) || key === "admin_token") continue;
     if (field.type === "checkbox") field.checked = config[key];
     else field.value = config[key];
   }
   config.profiles.forEach((profile, index) => { el(index + "ssid").value = profile.ssid; });
+  el("admin_token_state").textContent = config.admin_token
+    ? "A token is set. Type a new one to replace it. 16–128 printable ASCII characters."
+    : "None set: anyone on the setup network can change this display. 16–128 printable ASCII characters.";
+  showSources(config);
 }
 
 async function saveConfig() {
+  // Every value is sent; the display keeps as local only those that differ from what they would follow.
   const config = {};
   for (const key of settingFields) {
     const field = el(key);
@@ -179,6 +222,14 @@ async function saveConfig() {
   await api("settings", "PUT", config);
   if (config.admin_token) setToken(config.admin_token);
   notify("Settings saved");
+  await loadConfig();
+}
+
+async function inheritAll() {
+  const what = el("inherit-all").textContent === "Use relay" ? "the relay's settings" : "the defaults";
+  if (!confirm(`Drop every local value and use ${what}? Wi-Fi and the admin token included.`)) return;
+  await api("settings/inherit", "POST");
+  notify(`Using ${what}`);
   await loadConfig();
 }
 
@@ -248,7 +299,17 @@ async function refresh() {
   const system = status.system ?? {};
   // The build is the image's ELF SHA-256; the first eight digits match the boot log and the relay's console.
   const build = status.build ? ` build ${status.build.slice(0, 8)}` : "";
-  el("device").textContent = `DISPLAY ${status.device} / v${status.firmware}${build}`
+  // The relay's name for this display first, then its ID, which stays even when named.
+  const identity = el("identity");
+  identity.replaceChildren();
+  if (status.name) {
+    const name = document.createElement("strong");
+    name.textContent = status.name;
+    identity.append(name, " · ");
+  }
+  identity.append(status.device);
+  document.title = `${status.name ?? status.device} · Hopaganda Display`;
+  el("device").textContent = `FIRMWARE v${status.firmware}${build}`
     + (system.slot ? ` / ${system.slot}` : "");
   el("device").title = status.build ? `Build (ELF SHA-256) ${status.build}` : "";
   const shown = status.applied ? `Revision ${status.applied.revision} (${status.applied.reason})` : "Local screen";
@@ -371,6 +432,11 @@ function bindControls() {
     location.reload();
   };
   el("config").onsubmit = handle(saveConfig);
+  el("revert").onclick = handle(async () => {
+    await loadConfig();
+    notify("Unsaved changes discarded");
+  });
+  el("inherit-all").onclick = handle(inheritAll);
   el("frameFile").onchange = handle(previewCandidate);
   el("send").onclick = handle(sendFrame);
   el("loadCurrent").onclick = handle(previewCurrent);

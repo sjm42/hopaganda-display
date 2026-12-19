@@ -6,7 +6,7 @@ Follow the [firmware requirements](../AGENTS.md#firmware-requirements) for the a
 
 ## Lifecycle
 
-- **Unpaired.** Show an enrollment screen with the device ID. Discover only relays in explicit enrollment mode. Confirm the selected pairing physically. Persist association only through the [approval flow](https://github.com/sjm42/hopaganda-proto/blob/master/docs/enrollment.md). In managed mode wait for central acceptance. On rejection forget the relay.
+- **Unpaired.** Show an enrollment screen with the device ID. Discover only relays in explicit enrollment mode. Confirm the selected pairing physically. Persist the association after local approval. Central approval is planned through the relay. [Enrollment design](https://github.com/sjm42/hopaganda-proto/blob/master/docs/enrollment.md)
 - **Associated.** Wake by RTC or button. Act as BLE central and GATT client. Authenticate the assigned relay, send state and reconcile settings even when the frame stays unchanged. Report model, firmware, physical pixels, format, palette, partial-refresh support, power/battery features and feedback capabilities at enrollment and after relevant upgrades.
 - **Transfer.** Follow the [shared frame contract](https://github.com/sjm42/hopaganda-proto/blob/master/docs/rendering.md). Store the last usable compressed pixels and metadata locally. Discard incomplete candidates. Verify bounded decompression and fingerprint before acknowledgement. Keep desired and actually displayed state distinct.
 - **Panel update.** Translate palette and packing, drive the panel, wait for hardware completion, power it down and record the applied revision. Disconnect BLE before a long refresh. Acknowledge actual completion at the next check-in. Never claim completion on BUSY timeout. Full redraw on ordinary reboot simplifies interruption recovery.
@@ -19,14 +19,14 @@ Proposed assignments are green short press for immediate check-in, green long pr
 
 Allow useful diagnostics such as ID, firmware, relay, battery, last link and refresh information. Brief sounds may confirm enrollment, manual actions or low battery. Normal content updates are silent. Identification can use LED or buzzer without cycling the panel.
 
-Ordinary connections use BLE only. Physical maintenance can temporarily enable Wi-Fi for authenticated diagnostics and OTA. Exit back to the configured mode after use. USB remains available to the operator. The bound relay can also offer firmware over BLE ([design](https://github.com/sjm42/hopaganda-proto/blob/master/development/display-ota.md)); throughput, interruption behaviour and battery impact are not measured yet. Keep firmware distinct from the relay even on the same MCU family.
+Ordinary connections use BLE only. Physical maintenance can temporarily enable Wi-Fi for authenticated diagnostics and OTA. Exit back to the configured mode after use. USB remains available to the operator. The bound relay can also offer firmware over BLE. A close-range bench update reached 6.3 kB/s. Range, rollback and battery impact remain open. [Display OTA design](https://github.com/sjm42/hopaganda-proto/blob/master/development/display-ota.md)
 
-## 0.1.0 implementation
+## Standalone implementation
 
-0.1 implements the panel, storage, wake and maintenance parts, and the relay binding and check-in greeting over BLE.
-Frames do not travel over BLE yet. The record keeps the relay ID and identity address; the field is absent while
-unpaired, so unpaired records stay readable by earlier 0.1 images. The portable core builds and tests on Linux: frame store, API, policy, panel
-translation and screens. `src/device/` holds the ESP-IDF adapters.
+The display uses BLE for pairing, time, frames and development firmware packages. With a matching relay build it
+also receives per-field settings. The binding record keeps the relay ID and identity address when paired. The
+portable frame store, API, wake policy, panel translation and screens build and test on Linux.
+`src/device/` holds the ESP-IDF adapters.
 
 - **Screens** draw single lines of JetBrains Mono with the renderer's `glyphs` API, into canonical six-colour
   frames. There is no wrapping or layout engine. Four bold strikes are linked: 56 and 40 for titles and labels,
@@ -35,7 +35,9 @@ translation and screens. `src/device/` holds the ESP-IDF adapters.
   fingerprint are linked as well. To preview the
   screens on Linux, run `cargo +stable run --target "$(rustc +stable --print host-tuple)" --example screens -- <dir>`.
 - **Storage** keeps one SHA-256-checked NVS record (settings, frame metadata, applied state, events) and two raw frame
-  slots. An unreadable record is never overwritten automatically. The sign runs read-only with defaults until a
+  slots. Settings are two layers: the local values, only the fields set on the sign, and the relay's record with its
+  fingerprint. The values in effect take each field from the local layer, else the relay's, else the firmware default.
+  The local layer is written field by field, so older firmware reads the rest as its defaults after a rollback. An unreadable record is never overwritten automatically. The sign runs read-only with defaults until a
   factory reset.
 - **Applied state** changes only after a BUSY-confirmed refresh of exactly the stored fingerprint. A timeout or
   missing BUSY is reported as an error, not as completion.

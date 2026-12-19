@@ -76,13 +76,19 @@ pub(super) fn start(modem: Modem<'static>, d: Arc<Device>) -> anyhow::Result<thr
 }
 
 fn run(mut wifi: EspWifi<'_>, setup: Configuration, profiles: &[settings::Profile], d: &Device) {
+    networks(&mut wifi, setup, profiles, d);
+    // The driver's own shutdown lines are below the console's level.
+    println!("Wi-Fi: off");
+}
+
+fn networks(wifi: &mut EspWifi<'_>, setup: Configuration, profiles: &[settings::Profile], d: &Device) {
     let s = &d.status;
     // Try each saved network once; fall back to the setup AP if none joins.
     for profile in profiles {
         if s.stop.load(Relaxed) {
             break;
         }
-        if join(&mut wifi, profile, d) {
+        if join(wifi, profile, d) {
             let _ = wifi.disconnect();
             let _ = wifi.stop();
             set_address(s, None);
@@ -106,6 +112,7 @@ fn run(mut wifi: EspWifi<'_>, setup: Configuration, profiles: &[settings::Profil
         }
         s.setup_ap.store(false, Relaxed);
     } else {
+        eprintln!("Wi-Fi: setup network unavailable");
         s.network_failed.store(true, Relaxed);
     }
     let _ = wifi.stop();
@@ -132,12 +139,15 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
         .and_then(|_| wifi.connect())
         .is_err()
     {
+        println!("Wi-Fi: cannot start joining {}", p.ssid);
         let _ = wifi.stop();
         return false;
     }
     let start = seconds();
     let mut joined = false;
     let mut clock = None;
+    // The address last printed, so a new lease or a lost one shows once.
+    let mut shown = None;
     while !s.stop.load(Relaxed) && (joined || seconds() - start < JOIN_TIMEOUT_S) {
         if wifi.driver().is_sta_connected().unwrap_or(false) {
             if !joined {
@@ -151,6 +161,13 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
                 s.rssi.store(ap.signal_strength.into(), Relaxed);
             }
             let address = address(wifi.sta_netif());
+            if address != shown {
+                match address {
+                    Some(ip) => println!("Wi-Fi: joined {} as {ip}, {} dBm", p.ssid, s.rssi.load(Relaxed)),
+                    None => println!("Wi-Fi: {} lost its address", p.ssid),
+                }
+                shown = address;
+            }
             set_address(s, address);
             s.connected.store(address.is_some(), Relaxed);
             if address.is_some() {
@@ -166,9 +183,13 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
                 }
             }
         } else if joined {
+            println!("Wi-Fi: lost {}", p.ssid);
             break;
         }
         wait(300);
+    }
+    if !joined && !s.stop.load(Relaxed) {
+        println!("Wi-Fi: {} not joined in {JOIN_TIMEOUT_S} s", p.ssid);
     }
     joined
 }

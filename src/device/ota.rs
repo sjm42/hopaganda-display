@@ -125,51 +125,79 @@ fn download(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Reconnects allowed per transfer after the link drops.
-const RECONNECTS: u32 = 3;
+/// Pause before asking again after a busy answer or a failed reconnect.
+const RETRY_MS: u64 = 3_000;
 
 /// Install a firmware package from the relay over an open link: fetch it chunk by chunk, write each inflated 64 KiB
 /// block to the update slot and activate the image once both digests match. Dropping an unfinished update aborts it.
-/// When the link drops, `reconnect` opens a new one to the same relay and the transfer resumes where it stopped.
+/// When the link drops, `reconnect` opens a new one to the same relay and the transfer resumes where it stopped; a busy
+/// relay is asked again after a pause. Both go on until [`link::FIRMWARE_RESUME_S`] pass without a new chunk.
 pub(super) fn over_link(
     link: &mut ble::Link,
     offer: &hopaganda_proto::link::FirmwareOffer<'_>,
     feed: &dyn Fn(),
     reconnect: &mut dyn FnMut() -> anyhow::Result<ble::Link>,
 ) -> anyhow::Result<()> {
-    use hopaganda_proto::link::{Request, Response, decode_response, encode_request};
+    use hopaganda_proto::link::{FIRMWARE_RESUME_S, Reject, Request, Response, decode_response, encode_request};
     link.fast();
     let began = millis();
     let mut transfer = crate::link::FirmwareTransfer::new(offer);
     let mut ota = EspOta::new()?;
     // Sequential writes erase only what they cover, so starting before the first block erases nothing.
     let mut update = ota.initiate_update_with_known_size(sys::OTA_WITH_SEQUENTIAL_WRITES as usize)?;
-    let (mut written, mut writing, mut reported, mut reconnects) = (0usize, 0, 0, 0);
+    let (mut written, mut writing, mut reported, mut reconnects) = (0usize, 0, 0, 0u32);
+    let mut progress = millis();
+    // A dropped link that could not be reopened yet: the next round reconnects before asking.
+    let mut linked = true;
     let rate = |bytes: u32| f64::from(bytes) / (millis() - began).max(1) as f64;
     while let Some(offset) = transfer.next_offset() {
+        let stalled = (millis() - progress) / 1000;
+        if stalled >= FIRMWARE_RESUME_S {
+            anyhow::bail!("no progress for {stalled} s at byte {offset}");
+        }
+        feed();
+        if !linked {
+            reconnects += 1;
+            match reconnect() {
+                Ok(fresh) => {
+                    println!("Firmware: reconnected (reconnect {reconnects}); resuming at byte {offset}");
+                    *link = fresh;
+                    link.fast();
+                    linked = true;
+                }
+                Err(e) => {
+                    println!("Firmware: reconnect {reconnects} failed: {e:#}");
+                    wait(RETRY_MS);
+                    continue;
+                }
+            }
+        }
         let request = encode_request(&Request::FirmwareFetch {
             digest: offer.digest,
             offset,
         })?;
         let answer = match link.request(&request) {
             Ok(answer) => answer,
-            Err(failure) if reconnects < RECONNECTS => {
-                reconnects += 1;
-                println!(
-                    "Firmware: {} at byte {offset}; reconnecting to resume ({reconnects} of {RECONNECTS})",
-                    failure.text()
-                );
-                feed();
-                *link = reconnect().map_err(|e| anyhow::anyhow!("cannot resume at byte {offset}: {e:#}"))?;
-                link.fast();
+            Err(failure) => {
+                println!("Firmware: {} at byte {offset}; reconnecting to resume", failure.text());
+                link.close();
+                linked = false;
                 continue;
             }
-            Err(failure) => anyhow::bail!("{} at byte {offset}", failure.text()),
         };
         let (at, data) = match decode_response(&answer) {
             Ok(Response::Chunk { offset, data }) => (offset, data),
+            Ok(Response::Rejected(Reject::Busy)) => {
+                println!(
+                    "Firmware: relay busy at byte {offset}; asking again in {} s",
+                    RETRY_MS / 1000
+                );
+                wait(RETRY_MS);
+                continue;
+            }
             other => anyhow::bail!("relay answered {other:?} at byte {offset}"),
         };
+        progress = millis();
         for block in transfer.push(at, data).map_err(|e| anyhow::anyhow!("{e}"))? {
             if written == 0 {
                 check_image(&block, offer.version, offer.build)?;
@@ -179,7 +207,6 @@ pub(super) fn over_link(
             writing += millis() - write;
             written += block.len();
         }
-        feed();
         let tenths = u64::from(transfer.received()) * 10 / u64::from(offer.bytes.max(1));
         if tenths > reported {
             reported = tenths;
@@ -195,9 +222,14 @@ pub(super) fn over_link(
     }
     transfer.finish().map_err(|e| anyhow::anyhow!("{e}"))?;
     update.finish()?.activate()?;
+    let resumed = match reconnects {
+        0 => String::new(),
+        1 => ", 1 reconnect".into(),
+        n => format!(", {n} reconnects"),
+    };
     println!(
-        "Firmware: {} package bytes in {:.1} s ({:.1} kB/s), {written}-byte image verified and activated, {writing} ms \
-         writing flash",
+        "Firmware: {} package bytes in {:.1} s ({:.1} kB/s{resumed}), {written}-byte image verified and activated, \
+         {writing} ms writing flash",
         offer.bytes,
         (millis() - began) as f64 / 1000.0,
         rate(offer.bytes)

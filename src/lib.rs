@@ -17,7 +17,7 @@ pub mod status;
 pub use api::{Action, Request, Response, ota_allowed};
 #[cfg(target_os = "espidf")]
 pub use device::run;
-pub use settings::{PowerMode, Settings};
+pub use settings::{PowerMode, Settings, Source};
 
 use hopaganda_proto::DeviceId;
 use hopaganda_render::Frame;
@@ -62,6 +62,8 @@ impl From<serde_json::Error> for Error {
 /// The durable record. A failed replacement must leave the previous committed bytes readable.
 pub trait Store {
     fn replace(&mut self, data: &[u8]) -> Result<()>;
+    /// Sixteen random bytes, for a token hash salt.
+    fn salt(&mut self) -> [u8; 16];
 }
 
 /// Two raw frame slots. Writing a slot never touches the other one.
@@ -96,12 +98,17 @@ struct Snapshot {
     model: String,
     device: String,
     firmware: String,
-    settings: Settings,
+    /// The local settings layer: only fields set on this display.
+    settings: settings::Local,
     frame: Option<Stored>,
     applied: Option<Applied>,
     /// Absent until the display enrolls, so unbound records stay readable by earlier 0.1 firmware.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay: Option<link::Binding>,
+    /// The relay's settings record, once one arrived. Kept when the relay removes the display, so it stays
+    /// reachable on the same Wi-Fi with the same admin token; another relay's record replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_settings: Option<settings::RelaySettings>,
 }
 
 #[derive(Serialize)]
@@ -152,6 +159,12 @@ pub struct Display<S, F> {
     pub battery_mv: Option<u16>,
     /// The power source and charging state read from the charger at this wake. Set by the device after opening.
     pub power: Option<hopaganda_proto::link::Power>,
+    /// The IPv4 address of the maintenance page on station Wi-Fi, reported in `Hello` so the relay can link to it.
+    /// Never the setup network's. Set by the device while maintenance serves it.
+    pub address: Option<[u8; 4]>,
+    /// Tokens already checked, by SHA-256, and whether each grants admin. Hashes take a tenth of a second to check.
+    /// Cleared when settings change.
+    tokens: Vec<([u8; 32], bool)>,
 }
 
 /// The first four bytes of a build in hex: what consoles and pages show, as the ESP-IDF boot log prints it.
@@ -166,10 +179,11 @@ impl<S: Store, F: Slots> Display<S, F> {
             model: MODEL.into(),
             device: id.to_string(),
             firmware: VERSION.into(),
-            settings: Settings::default(),
+            settings: settings::Local::default(),
             frame: None,
             applied: None,
             relay: None,
+            relay_settings: None,
         };
         let mut display = Self {
             store,
@@ -181,9 +195,14 @@ impl<S: Store, F: Slots> Display<S, F> {
             build: None,
             battery_mv: None,
             power: None,
+            address: None,
+            tokens: Vec::new(),
         };
         if let Some(bytes) = record {
             display.state = display.verify(bytes)?;
+            // A record from before relay settings holds every field: keep only those that differ from what they
+            // inherit. Written with the next change.
+            settings::collapse(&mut display.state.settings, display.state.relay_settings.as_ref());
         }
         display.event(0, "Boot");
         Ok(display)
@@ -193,8 +212,20 @@ impl<S: Store, F: Slots> Display<S, F> {
         self.id
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.state.settings
+    /// The relay's name for this display: the hostname in its settings record, whatever hostname is in effect.
+    pub fn relay_name(&self) -> Option<&str> {
+        let relay = self.state.relay_settings.as_ref()?;
+        relay.values.hostname.as_deref().filter(|name| !name.is_empty())
+    }
+
+    /// The settings in effect.
+    pub fn settings(&self) -> Settings {
+        settings::effective(&self.state.settings, self.state.relay_settings.as_ref())
+    }
+
+    /// Where a setting's value comes from.
+    pub fn settings_source(&self, field: hopaganda_proto::settings::Field) -> Source {
+        settings::source(&self.state.settings, self.state.relay_settings.as_ref(), field)
     }
 
     pub fn stored(&self) -> Option<&Stored> {
@@ -242,6 +273,13 @@ impl<S: Store, F: Slots> Display<S, F> {
         }
         state.settings.validate()?;
         if state
+            .relay_settings
+            .as_ref()
+            .is_some_and(|r| r.values.validate().is_err())
+        {
+            return Err(Error::Settings);
+        }
+        if state
             .frame
             .as_ref()
             .is_some_and(|f| f.slot > 1 || f.bytes == 0 || f.bytes as usize > MAX_STREAM || f.revision == 0)
@@ -258,6 +296,9 @@ impl<S: Store, F: Slots> Display<S, F> {
         next.firmware = VERSION.into();
         let data = self.record(&next)?;
         self.store.replace(&data)?;
+        if (&next.settings, &next.relay_settings) != (&self.state.settings, &self.state.relay_settings) {
+            self.tokens.clear();
+        }
         self.state = next;
         Ok(())
     }

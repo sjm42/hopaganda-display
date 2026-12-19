@@ -36,7 +36,8 @@
       <p id="notice" role="status"></p>
 
       <section id="overview">
-        <span class="device-id" id="device">DISPLAY</span>
+        <p class="identity" id="identity"></p>
+        <span class="device-id" id="device">FIRMWARE</span>
         <h1>Display overview</h1>
         <p class="hint">Maintenance mode. The display returns to its sleep cycle when you leave or after the idle
           timeout. A panel refresh takes about half a minute; the page keeps working meanwhile.</p>
@@ -103,6 +104,9 @@
       <section id="settings" hidden>
         <h1>Display settings</h1>
         <p>Wi-Fi is used only during maintenance. Leave password fields empty to keep saved passwords.</p>
+        <p id="settings-source">Each setting is either this display's own value (<b>local</b>) or follows
+          the relay, or the firmware default before a relay sends settings. A value equal to the one it would
+          follow is not kept as local. ↺ makes one setting follow again.</p>
         <form id="config" autocomplete="off">
           <div id="networks"></div>
 
@@ -158,14 +162,16 @@
               <label>
                 New admin token
                 <input type="password" id="admin_token" minlength="16" maxlength="128">
-                <small>16–128 printable ASCII characters. Keep a copy.</small>
+                <small id="admin_token_state">16–128 printable ASCII characters. Keep a copy.</small>
               </label>
             </div>
           </article>
 
           <div class="row">
             <button class="primary" type="submit">Save settings</button>
-            <small>Network changes apply at the next maintenance session.</small>
+            <button type="button" id="revert">Revert</button>
+            <button type="button" id="inherit-all">Use relay</button>
+            <small>Network and hostname changes apply at the next maintenance session.</small>
           </div>
         </form>
       </section>
@@ -203,7 +209,7 @@
 
   <template id="network-profile">
     <article class="panel">
-      <h2>Wi-Fi</h2>
+      <h2>Wi-Fi <span class="source" data-source="profiles"></span></h2>
       <div class="grid">
         <label>Network name <input data-field="ssid" maxlength="32"></label>
         <label>Password <input data-field="password" type="password" maxlength="63"></label>

@@ -70,6 +70,25 @@ timeout (15 minutes by default). The panel then returns to the stored image if
 maintenance replaced it. The development setting **Stay in maintenance** keeps the sign awake and serving.
 After a restart it still draws the best image once before entering maintenance.
 
+A sign with Wi-Fi but no relay stays in maintenance instead of sleeping: one being deployed, set up through the
+setup network before pairing, or one its relay just removed. On USB power it stays indefinitely. On battery it goes
+to sleep once the battery falls below 3.5 V, then wakes only on a button, never on a timer. A reset gesture works
+throughout.
+
+### Settings from the relay
+
+Each setting on the **Settings** tab is marked **local**, **from relay** or **default**. A paired sign takes the
+relay's display defaults at its next check-in, and its name there as hostname; a local value always wins. Saving
+keeps as local only the values that differ from what they would follow, so a value typed to match the relay keeps
+following it. ↺ beside a local setting makes it follow again, **Use relay** makes every setting follow, and
+**Revert** discards unsaved edits. The Wi-Fi list is one setting: changing any network makes the whole list local.
+Wi-Fi and hostname changes apply at the next maintenance session. A paired sign in maintenance on station Wi-Fi
+tells its relay its address, and the relay's display list links to this page until the sign leaves. **Enter
+maintenance** on the relay sends a sign into maintenance after its next check-in: press green on it to check in at
+once, and it shows the access screen. The overview shows the sign's name on the relay, if it has one, then its ID. Removal from the relay keeps the relay's values,
+so the sign stays reachable on the same network with the same admin token. The admin token is stored as a salted
+hash; a record from older firmware keeps its plain token until a new one is set.
+
 The page header shows two badges. The maintenance badge shows the time left before the idle timeout, or a stay-awake,
 update or leaving state. It turns to **Offline** when the sign stops answering. The access badge shows **Admin** only
 when the sign accepts the entered token, and **Admin · no token set** on an open setup network. A rejected token is
@@ -130,7 +149,8 @@ All requests need `X-Hopaganda: 1`. Administrative requests also need `Authoriza
 |---|---|
 | `GET /api/v1/status` | Public summary and metrics; `admin` says if the token works |
 | `GET /api/v1/events` | Recent events, uptime-stamped |
-| `GET`, `PUT /api/v1/settings` | Settings without secrets. Omitted passwords keep the saved value for that SSID. |
+| `GET`, `PUT /api/v1/settings` | Settings in effect without secrets, with `sources` (`local`, `relay` or `default` per field) and `relay_settings`. A `PUT` field set to `null` follows again; others become local unless equal to what they follow. Omitted passwords keep the saved value for that SSID. |
+| `POST /api/v1/settings/inherit` `{"fields":["sounds"]}` | These settings follow the relay or the defaults again; no body for all of them |
 | `GET /api/v1/frame` | Stored frame metadata |
 | `GET /api/v1/frame/data` | The stored zlib stream |
 | `PUT /api/v1/frame?format=3&width=800&height=480[&fingerprint=…][&revision=…]` | Store and show a frame, up to 256 KiB |

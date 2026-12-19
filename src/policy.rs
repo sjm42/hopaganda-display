@@ -124,7 +124,30 @@ pub struct Context<'a> {
     pub relay_trial: bool,
     /// The display has a relay.
     pub bound: bool,
+    /// On battery below [`AWAKE_MIN_MV`].
+    pub low_battery: bool,
     pub settings: &'a Settings,
+}
+
+/// Below this a display on battery no longer stays awake on its own: it sleeps until a button wakes it.
+pub const AWAKE_MIN_MV: u16 = 3500;
+
+/// On battery power below [`AWAKE_MIN_MV`]. An unknown voltage or power source is not low.
+pub fn low_battery(battery_mv: Option<u16>, power: Option<hopaganda_proto::link::Power>) -> bool {
+    !power.is_some_and(hopaganda_proto::link::Power::external) && battery_mv.is_some_and(|mv| mv < AWAKE_MIN_MV)
+}
+
+/// Whether the display stays in maintenance instead of sleeping: the stay-awake setting, or Wi-Fi without a relay. A
+/// display with Wi-Fi but no relay is being deployed or was just removed, and someone is working on it; it stays
+/// reachable until its battery runs low.
+pub fn stays_awake(settings: &Settings, bound: bool, low_battery: bool) -> bool {
+    settings.stay_awake || (!bound && !settings.profiles.is_empty() && !low_battery)
+}
+
+/// Sleep with no timer wake, only a button: a display without a relay whose battery ran low. It has nothing to check
+/// in for, and each wake would cost charge.
+pub fn button_wake_only(bound: bool, low_battery: bool) -> bool {
+    !bound && low_battery
 }
 
 /// Panic, watchdog and brownout restarts allowed to redraw before the panel is left alone.
@@ -145,7 +168,14 @@ pub fn plan(ctx: &Context<'_>) -> Plan {
             Plan::Sleep
         };
     }
-    if ctx.unverified_image || ctx.settings.stay_awake {
+    if ctx.unverified_image {
+        return Plan::Maintenance(startup);
+    }
+    // A display that stays awake can still be reset.
+    if ctx.gesture == Gesture::Reset {
+        return Plan::ConfirmReset;
+    }
+    if stays_awake(ctx.settings, ctx.bound, ctx.low_battery) {
         return Plan::Maintenance(startup);
     }
     match ctx.gesture {
@@ -244,6 +274,7 @@ mod tests {
             unverified_image: false,
             relay_trial: false,
             bound: true,
+            low_battery: false,
             settings,
         }
     }
@@ -284,6 +315,42 @@ mod tests {
             Plan::Show(Screen::Best, Reason::Daily)
         );
         assert_eq!(plan(&ctx(Start::Button, Gesture::CheckIn, Some(1), &s)), Plan::CheckIn);
+    }
+
+    #[test]
+    fn a_display_with_wifi_but_no_relay_stays_awake_until_its_battery_runs_low() {
+        let s = Settings {
+            profiles: vec![hopaganda_proto::settings::Profile {
+                ssid: "Site".into(),
+                password: "password1".into(),
+            }],
+            ..Settings::default()
+        };
+        let mut c = ctx(Start::Timer, Gesture::None, Some(60), &s);
+        c.bound = false;
+        assert_eq!(plan(&c), Plan::Maintenance(None));
+        c.start = Start::PowerOn;
+        assert_eq!(plan(&c), Plan::Maintenance(Some(Reason::PowerUp)));
+        // It can still be reset.
+        c.gesture = Gesture::Reset;
+        assert_eq!(plan(&c), Plan::ConfirmReset);
+        c.gesture = Gesture::None;
+        // A low battery ends it: the display sleeps and wakes only on a button.
+        c.low_battery = true;
+        assert_eq!(plan(&c), Plan::Enroll);
+        assert!(button_wake_only(false, true));
+        assert!(!button_wake_only(true, true));
+        // A display with a relay keeps its ordinary cycle.
+        c.low_battery = false;
+        c.bound = true;
+        assert_eq!(plan(&c), Plan::Show(Screen::Best, Reason::PowerUp));
+        // The threshold, and external power, which is never low.
+        use hopaganda_proto::link::Power;
+        assert!(low_battery(Some(3499), Some(Power::Battery)));
+        assert!(!low_battery(Some(3500), Some(Power::Battery)));
+        assert!(!low_battery(Some(3300), Some(Power::Charging)));
+        assert!(low_battery(Some(3300), None));
+        assert!(!low_battery(None, Some(Power::Battery)));
     }
 
     #[test]

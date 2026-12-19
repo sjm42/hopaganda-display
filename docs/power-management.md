@@ -11,6 +11,18 @@ Three independent decisions govern a wake-up. Is a check-in due? Are the desired
 | Maintenance full refresh | At least daily when sufficiently powered |
 | Development check-in | Around 10 seconds, persistent in development mode |
 
+Every setting here, stay-awake included, can come from the relay as one of the display defaults; a value set on the
+display itself wins (see the [link contract](https://github.com/sjm42/hopaganda-proto/blob/master/docs/link.md#display-settings)).
+
+BLE is closed during a panel refresh, which takes many seconds. Right after a refresh that changed what the panel
+shows, the display checks in again so the relay hears it at once; reconnecting to a bonded relay is cheap next to the
+refresh. Settings taken from the relay are reported on the same link. In maintenance the display also checks in
+when its page gets or loses an address, after a settings change, and as it leaves.
+
+A display with Wi-Fi but no relay, being deployed or just removed, stays in maintenance instead of sleeping. On
+battery below 3.5 V (read again every few seconds during maintenance, with the radio on, so a little low) it sleeps
+and wakes only on a button: with no relay there is nothing to check in for.
+
 Use integer seconds, centrally manageable settings and a separate persistent configuration revision. Keep production defaults common across models until measurements justify differences. Typical publication policy may be as slow as eight hours. Detect actual external power when possible. A fully charged battery can be connected without charging. If detection is unreliable use the explicit profile. Handle a USB transition at the next wake if no convenient hardware event exists.
 
 ## Wake decision

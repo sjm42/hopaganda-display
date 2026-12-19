@@ -30,6 +30,8 @@ pub enum Action {
     Leave,
     /// Check in with the bound relay now, staying in maintenance.
     CheckIn,
+    /// Tell the bound relay what changed, such as settings, with a quiet check-in.
+    Report,
     Ota(String),
 }
 
@@ -45,16 +47,6 @@ pub fn body_limit(method: &str, path: &str) -> usize {
     } else {
         16384
     }
-}
-
-fn matches_token(input: &str, expected: &str) -> bool {
-    !expected.is_empty()
-        && input.len() == expected.len()
-        && input
-            .bytes()
-            .zip(expected.bytes())
-            .fold(0, |diff, (a, b)| diff | (a ^ b))
-            == 0
 }
 
 impl Error {
@@ -128,19 +120,37 @@ impl<S: Store, F: Slots> Display<S, F> {
         })
     }
 
+    /// Whether `token` is the admin token in effect. Remembers recent answers: a hashed token takes a tenth of a
+    /// second to check.
+    fn token_grants(&mut self, token: &str) -> bool {
+        if token.is_empty() {
+            return false;
+        }
+        let key = crate::digest(token.as_bytes());
+        if let Some(&(_, admin)) = self.tokens.iter().find(|(k, _)| *k == key) {
+            return admin;
+        }
+        let admin = self.settings().admin_token.is_some_and(|t| t.verify(token));
+        if self.tokens.len() >= 8 {
+            self.tokens.remove(0);
+        }
+        self.tokens.push((key, admin));
+        admin
+    }
+
     /// Public status. `admin` tells the page whether the presented token (or an open setup AP) grants access.
     fn status_value(&self, r: &Request<'_>, admin: bool) -> Value {
-        let s = &self.state.settings;
+        let s = self.settings();
         json!({
             "firmware":VERSION, "build":self.build.map(|b| hex(&b)),
-            "device":self.id.to_string(), "model":crate::MODEL, "uptime_s":r.uptime,
+            "device":self.id.to_string(), "name":self.relay_name(), "model":crate::MODEL, "uptime_s":r.uptime,
             "frame":self.state.frame.as_ref().map(|f| json!({"revision":f.revision,"bytes":f.bytes,
                 "fingerprint":hex(&f.fingerprint)})),
             "corrupt":self.corrupt,
             "applied":self.state.applied.as_ref().map(|a| json!({"revision":a.revision,"reason":a.reason,
                 "fingerprint":hex(&a.fingerprint)})),
             "relay":self.state.relay.as_ref().map(|b| json!({"id":b.relay,"address":b.address_text()})),
-            "admin_required":!s.admin_token.is_empty(), "admin":admin, "setup_ap":r.setup_ap, "system":r.metrics
+            "admin_required":s.admin_token.is_some(), "admin":admin, "setup_ap":r.setup_ap, "system":r.metrics
         })
     }
 
@@ -150,8 +160,8 @@ impl<S: Store, F: Slots> Display<S, F> {
         if r.body.len() > body_limit(r.method, r.path) {
             return Err(Error::TooLarge);
         }
-        let s = &self.state.settings;
-        let admin = matches_token(r.token, &s.admin_token) || r.setup_ap && s.admin_token.is_empty();
+        let authenticated = self.token_grants(r.token);
+        let admin = authenticated || r.setup_ap && self.settings().admin_token.is_none();
         if route != ("GET", "status") && !admin {
             return Err(if r.token.is_empty() {
                 Error::Unauthorized
@@ -164,13 +174,38 @@ impl<S: Store, F: Slots> Display<S, F> {
         let value = match route {
             ("GET", "status") => self.status_value(&r, admin),
             ("GET", "events") => json!(self.events),
-            ("GET", "settings") => s.sanitized()?,
+            ("GET", "settings") => crate::settings::page(&self.state.settings, self.state.relay_settings.as_ref()),
             ("PUT", "settings") => {
-                let updated = s.patch(r.body)?;
+                let relay = self.state.relay_settings.as_ref();
+                let updated = crate::settings::patch(&self.state.settings, relay, r.body, || self.store.salt())?;
                 let mut next = self.state.clone();
                 next.settings = updated;
                 self.commit(next)?;
                 self.event(r.uptime, "Settings saved");
+                action = Action::Report;
+                json!({"ok":true})
+            }
+            ("POST", "settings/inherit") => {
+                // `{"fields": [...]}` inherits those fields again; no body inherits all of them.
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Inherit {
+                    fields: Vec<String>,
+                }
+                let fields = if r.body.is_empty() {
+                    Vec::new()
+                } else {
+                    serde_json::from_slice::<Inherit>(r.body)?
+                        .fields
+                        .iter()
+                        .map(|name| hopaganda_proto::settings::Field::from_name(name).ok_or(Error::Malformed))
+                        .collect::<Result<Vec<_>>>()?
+                };
+                let mut next = self.state.clone();
+                next.settings = crate::settings::inherit(&self.state.settings, &fields);
+                self.commit(next)?;
+                self.event(r.uptime, "Settings inherited");
+                action = Action::Report;
                 json!({"ok":true})
             }
             ("GET", "frame") => json!({"stored":self.state.frame.as_ref().map(|f| json!({"revision":f.revision,
@@ -239,7 +274,7 @@ impl<S: Store, F: Slots> Display<S, F> {
                 json!({"queued":true})
             }
             ("POST", "ota") => {
-                if !matches_token(r.token, &s.admin_token) && !r.setup_ap {
+                if !authenticated && !r.setup_ap {
                     return Err(Error::Forbidden);
                 }
                 #[derive(Deserialize)]

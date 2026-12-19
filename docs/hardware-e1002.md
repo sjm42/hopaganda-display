@@ -61,6 +61,10 @@ Same unit, 2026-12-17/18, display 0.2.0 (uncommitted tree) with a relay 0.2.0:
   1,329,535 bytes in 212.5 s (6.3 kB/s). The new image restarted without a redraw, reached the relay at its first
   check-in, confirmed itself and fetched the current frame.
 
+- Two displays on one relay, 2026-12-19, display 1.1 development builds: a BLE firmware update finished while the
+  other display checked in and fetched content. A 3,094-byte frame took 1.3–1.4 s over BLE, a refresh 32.9 s and a
+  report-back check-in after it 0.9–1.0 s. The relay's name for a display showed on its page.
+
 Open: sleep current, power loss during a slot write, rollback image, battery operation, range.
 
-Record board revision, firmware commit, ambient conditions, supply, test method and observed results. No measured sleep current, external power signal or transfer speed has been established.
+Record board revision, firmware commit, ambient conditions, supply, test method and observed results. Sleep current and transfer speed at an installation's normal range remain open.

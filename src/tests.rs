@@ -11,6 +11,7 @@ struct Memory {
     bytes: Vec<u8>,
     writes: usize,
     fail: bool,
+    salts: u8,
 }
 
 impl Store for Rc<RefCell<Memory>> {
@@ -22,6 +23,11 @@ impl Store for Rc<RefCell<Memory>> {
         m.bytes = bytes.to_vec();
         m.writes += 1;
         Ok(())
+    }
+    fn salt(&mut self) -> [u8; 16] {
+        let mut m = self.borrow_mut();
+        m.salts += 1;
+        [m.salts; 16]
     }
 }
 
@@ -211,31 +217,26 @@ fn detects_corrupt_slots_and_accepts_a_resend() {
 
 #[test]
 fn settings_records_stay_compatible_both_ways() {
-    use crate::settings::Settings;
+    use crate::settings::Local;
     // A record from before the daily refresh hour carries the old interval: it loads, and the key is dropped.
-    let old: Settings = serde_json::from_str(r#"{"maintenance_refresh_s":86400,"sounds":false}"#).unwrap();
-    assert_eq!((old.refresh_hour, old.status_line, old.sounds), (3, true, false));
-    let written = serde_json::to_value(&old).unwrap();
-    // Defaults are left out, so firmware from before these fields still reads the record.
-    for key in ["maintenance_refresh_s", "refresh_hour", "status_line"] {
-        assert!(written.get(key).is_none(), "{key}");
-    }
-    let changed = serde_json::to_value(Settings {
-        refresh_hour: 4,
-        status_line: false,
-        ..old
-    })
-    .unwrap();
+    let old: Local = serde_json::from_str(r#"{"maintenance_refresh_s":86400,"sounds":false}"#).unwrap();
+    let effective = settings::effective(&old, None);
     assert_eq!(
-        (changed["refresh_hour"].as_u64(), changed["status_line"].as_bool()),
-        (Some(4), Some(false))
+        (effective.refresh_hour, effective.status_line, effective.sounds),
+        (3, true, false)
     );
-    // The settings page always gets both values, defaults included.
-    let page = Settings::default().sanitized().unwrap();
+    let written = serde_json::to_value(&old).unwrap();
+    // Only local values are written, so firmware from before these fields reads defaults for the rest.
+    assert_eq!(written, serde_json::json!({"sounds": false}));
+    // The settings page always gets every value, defaults included, and where each comes from.
+    let page = settings::page(&old, None);
     assert_eq!(
         (page["refresh_hour"].as_u64(), page["status_line"].as_bool()),
         (Some(3), Some(true))
     );
+    assert_eq!(page["sources"]["sounds"], "local");
+    assert_eq!(page["sources"]["refresh_hour"], "default");
+    assert_eq!(page["relay_settings"], false);
 }
 
 #[test]
@@ -420,6 +421,7 @@ mod relay_link {
             status,
             utc_ms: None,
             utc_offset_min: None,
+            settings: None,
         })
         .unwrap()
     }
@@ -472,6 +474,7 @@ mod relay_link {
                 status: Status::Known,
                 utc_ms,
                 utc_offset_min: None,
+                settings: None,
             })
             .unwrap()
         };
@@ -698,6 +701,253 @@ mod relay_link {
         );
         let rebooted = boot(&memory, &flash);
         assert!(rebooted.binding().is_none() && rebooted.stored().is_none() && rebooted.applied_state().is_none());
+    }
+}
+
+mod relay_settings {
+    use super::*;
+    use crate::link::Outcome;
+    use hopaganda_proto::{
+        link::{self, Response as LinkResponse, Status},
+        settings::{DisplaySettings, Field, Profile, TokenHash},
+    };
+
+    const RELAY: DeviceId = DeviceId([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f]);
+    const PEER: ([u8; 6], bool) = ([0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x61], false);
+    const RELAY_TOKEN: &str = "relay-display-token";
+
+    fn relay_record() -> DisplaySettings {
+        DisplaySettings {
+            profiles: Some(vec![Profile {
+                ssid: "Site".into(),
+                password: "site-secret".into(),
+            }]),
+            admin_token: Some(TokenHash::new(RELAY_TOKEN, [7; 16])),
+            sounds: Some(false),
+            hostname: Some("lobby-sign".into()),
+            ..DisplaySettings::defaults()
+        }
+    }
+
+    fn settings_answer(record: &DisplaySettings) -> Vec<u8> {
+        link::encode_response(&LinkResponse::Settings(&record.encode().unwrap())).unwrap()
+    }
+
+    fn page(d: &mut Test, token: &str) -> Value {
+        serde_json::from_slice(&call(d, "GET", "settings", "", b"", token, true).body).unwrap()
+    }
+
+    fn put(d: &mut Test, token: &str, body: Value) -> u16 {
+        call(d, "PUT", "settings", "", body.to_string().as_bytes(), token, true).status
+    }
+
+    fn joined() -> (Rc<RefCell<Memory>>, Rc<RefCell<Flash>>, Test) {
+        let (memory, flash, mut d) = fresh();
+        let welcome = link::encode_response(&LinkResponse::Welcome {
+            relay: RELAY,
+            status: Status::Enrolled,
+            utc_ms: None,
+            utc_offset_min: None,
+            settings: Some(link::SettingsOffer {
+                fingerprint: [1; 32],
+                reset_local: false,
+                maintenance: false,
+            }),
+        })
+        .unwrap();
+        assert_eq!(d.link_answer(&welcome, PEER, true, 1), Ok(Outcome::Enrolled));
+        (memory, flash, d)
+    }
+
+    #[test]
+    fn a_display_with_firmware_defaults_inherits_everything() {
+        let (memory, flash, mut d) = joined();
+        let offer = crate::link::settings_offer(&settings_answer(&relay_record())).is_none();
+        assert!(offer, "only Welcome names settings");
+        let want = link::SettingsOffer {
+            fingerprint: hopaganda_proto::settings::fingerprint(&relay_record().encode().unwrap()),
+            reset_local: false,
+            maintenance: false,
+        };
+        assert!(d.settings_wanted(&want));
+        d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
+        assert!(!d.settings_wanted(&want));
+        let s = d.settings();
+        assert_eq!((s.sounds, s.hostname.as_str()), (false, "lobby-sign"));
+        assert_eq!(s.profiles[0].password, "site-secret");
+        assert_eq!(d.settings_state().local, 0);
+        assert_eq!(d.settings_state().fingerprint, Some(want.fingerprint));
+        assert_eq!(d.settings_source(Field::Sounds), Source::Relay);
+        // The relay's name is the record's hostname, shown with the ID on the public status, even after the display
+        // sets a hostname of its own.
+        assert_eq!(d.relay_name(), Some("lobby-sign"));
+        assert_eq!(put(&mut d, RELAY_TOKEN, json!({"hostname":"bench"})), 200);
+        let status: Value = serde_json::from_slice(&call(&mut d, "GET", "status", "", b"", "", false).body).unwrap();
+        assert_eq!(
+            (status["name"].as_str(), status["device"].as_str()),
+            (Some("lobby-sign"), Some("001122334455"))
+        );
+        assert_eq!(d.settings().hostname, "bench");
+        // Every field without a local value comes from the relay, which sends every field.
+        let shown = page(&mut d, RELAY_TOKEN);
+        assert_eq!(shown["sources"]["checkin_battery_s"], "relay");
+        assert_eq!(shown["admin_token"], true);
+        assert!(!shown.to_string().contains("site-secret"));
+        // The relay's admin token now guards the page, and the setup AP no longer opens it.
+        assert_eq!(call(&mut d, "GET", "settings", "", b"", "", true).status, 401);
+        assert_eq!(
+            call(&mut d, "GET", "settings", "", b"", "wrong-token-wrong", true).status,
+            403
+        );
+        // It survives a restart, and Hello reports what the display holds.
+        let mut rebooted = boot(&memory, &flash);
+        assert!(!rebooted.settings_wanted(&want));
+        let hello = rebooted.hello(link::Start::Timer, None).unwrap();
+        let Ok(link::Request::Hello(hello)) = link::decode_request(&hello) else {
+            panic!("not a hello")
+        };
+        assert!(hello.features.has(link::Features::SETTINGS));
+        assert_eq!(hello.settings, Some(rebooted.settings_state()));
+        assert_eq!(hello.address, None);
+        // In maintenance on station Wi-Fi the page's address goes along, so the relay can link to it.
+        rebooted.address = Some([192, 0, 2, 17]);
+        let hello = rebooted.hello(link::Start::Maintenance, None).unwrap();
+        let Ok(link::Request::Hello(hello)) = link::decode_request(&hello) else {
+            panic!("not a hello")
+        };
+        assert_eq!(hello.address, Some([192, 0, 2, 17]));
+        assert_eq!(page(&mut rebooted, RELAY_TOKEN)["relay_settings"], true);
+    }
+
+    #[test]
+    fn local_values_win_and_equal_ones_follow_the_relay() {
+        let (_, _, mut d) = fresh();
+        // Set up before joining: Wi-Fi as the relay will have it, a quieter display and a longer check-in.
+        let local = json!({"profiles":[{"ssid":"Site","password":"site-secret"}],"sounds":false,
+            "checkin_battery_s":3600,"admin_token":ADMIN});
+        assert_eq!(put(&mut d, "", local), 200);
+        assert_eq!(page(&mut d, ADMIN)["sources"]["sounds"], "local");
+        // Only the token's hash is stored.
+        let record = String::from_utf8(d.store.borrow().bytes.clone()).unwrap();
+        assert!(!record.contains(ADMIN));
+        let welcome = link::encode_response(&LinkResponse::Welcome {
+            relay: RELAY,
+            status: Status::Enrolled,
+            utc_ms: None,
+            utc_offset_min: None,
+            settings: None,
+        })
+        .unwrap();
+        d.link_answer(&welcome, PEER, true, 1).unwrap();
+        d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
+        // Equal values became inherited; the different ones stay local, and the local token still rules.
+        let local = d.settings_state().local;
+        assert_eq!(local, Field::CheckinBatteryS.bit() | Field::AdminToken.bit());
+        assert_eq!(d.settings().checkin_battery_s, 3600);
+        assert_eq!(call(&mut d, "GET", "settings", "", b"", RELAY_TOKEN, false).status, 403);
+        // A field set back to the relay's value is inherited again; null inherits too.
+        assert_eq!(
+            put(&mut d, ADMIN, json!({"checkin_battery_s":1800,"min_redraw_s":60})),
+            200
+        );
+        assert_eq!(
+            d.settings_state().local,
+            Field::MinRedrawS.bit() | Field::AdminToken.bit()
+        );
+        assert_eq!(put(&mut d, ADMIN, json!({"min_redraw_s":null})), 200);
+        assert_eq!(d.settings_state().local, Field::AdminToken.bit());
+        // Typing the relay's token makes the token inherited.
+        assert_eq!(put(&mut d, ADMIN, json!({"admin_token":RELAY_TOKEN})), 200);
+        assert_eq!(d.settings_state().local, 0);
+        assert_eq!(call(&mut d, "GET", "settings", "", b"", RELAY_TOKEN, false).status, 200);
+        // Changing one network makes the whole list local; a password left out stays with its network.
+        let wifi = json!({"profiles":[{"ssid":"Lab","password":"lab-secret"},{"ssid":"Site"}]});
+        assert_eq!(put(&mut d, RELAY_TOKEN, wifi), 200);
+        assert_eq!(d.settings().profiles[1].password, "site-secret");
+        assert_eq!(d.settings_source(Field::Profiles), Source::Local);
+        // Per field, then everything.
+        let inherit =
+            |d: &mut Test, body: &[u8]| call(d, "POST", "settings/inherit", "", body, RELAY_TOKEN, false).status;
+        assert_eq!(put(&mut d, RELAY_TOKEN, json!({"sounds":true})), 200);
+        assert_eq!(inherit(&mut d, br#"{"fields":["profiles"]}"#), 200);
+        assert_eq!(d.settings_state().local, Field::Sounds.bit());
+        assert_eq!(inherit(&mut d, br#"{"fields":["nonsense"]}"#), 400);
+        assert_eq!(inherit(&mut d, b""), 200);
+        assert_eq!(d.settings_state().local, 0);
+        // Out of limits.
+        for bad in [
+            json!({"checkin_usb_s":5}),
+            json!({"hostname":"a.b"}),
+            json!({"admin_token":"short"}),
+        ] {
+            assert_eq!(put(&mut d, RELAY_TOKEN, bad.clone()), 422, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_relay_can_reset_local_values_and_bad_records_change_nothing() {
+        let (_, _, mut d) = joined();
+        d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
+        assert_eq!(put(&mut d, RELAY_TOKEN, json!({"sounds":true,"refresh_hour":5})), 200);
+        let held = d.settings_state();
+        // A record out of limits, or one that is not a settings answer, is refused whole.
+        let bad = link::encode_response(&LinkResponse::Settings(&[0x05, 0x01, 0x05])).unwrap();
+        assert_eq!(d.take_relay_settings(&bad, 3), Err(Error::Settings));
+        assert_eq!(
+            d.take_relay_settings(&link::encode_response(&LinkResponse::Ack).unwrap(), 3),
+            Err(Error::Malformed)
+        );
+        assert_eq!(d.settings_state(), held);
+        d.drop_local_settings(4).unwrap();
+        assert_eq!(d.settings_state().local, 0);
+        assert!(!d.settings().sounds);
+    }
+
+    #[test]
+    fn removal_keeps_the_relay_settings() {
+        let (memory, flash, mut d) = joined();
+        d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
+        let removed = link::encode_response(&LinkResponse::Welcome {
+            relay: RELAY,
+            status: Status::Removed,
+            utc_ms: None,
+            utc_offset_min: None,
+            settings: None,
+        })
+        .unwrap();
+        assert_eq!(d.link_answer(&removed, PEER, false, 3), Ok(Outcome::Removed));
+        let rebooted = boot(&memory, &flash);
+        assert!(rebooted.binding().is_none());
+        // Still on the site's Wi-Fi, behind the same token: it stays reachable for whoever removed it.
+        assert_eq!(rebooted.settings().profiles[0].ssid, "Site");
+        assert!(rebooted.settings().admin_token.is_some_and(|t| t.verify(RELAY_TOKEN)));
+    }
+
+    #[test]
+    fn a_record_from_before_relay_settings_keeps_its_values() {
+        let (memory, flash, d) = fresh();
+        drop(d);
+        // Every field, as firmware before relay settings wrote it, with a plain-text token.
+        let state = json!({"schema":1,"model":MODEL,"device":ID.to_string(),"firmware":"1.0.6",
+            "settings":{"profiles":[{"ssid":"Home","password":"home-secret"}],"hostname":"","admin_token":ADMIN,
+                "power_mode":"auto","checkin_battery_s":1800,"checkin_usb_s":30,"checkin_jitter_s":120,
+                "min_redraw_s":1800,"maintenance_idle_s":900,"stay_awake":false,"sounds":true},
+            "frame":null,"applied":null});
+        let text = state.to_string();
+        let archive = format!(
+            r#"{{"state":{text},"sha256":{}}}"#,
+            serde_json::to_string(&crate::digest(text.as_bytes())).unwrap()
+        );
+        memory.borrow_mut().bytes = archive.into_bytes();
+        let mut d = boot(&memory, &flash);
+        let s = d.settings();
+        assert_eq!((s.checkin_usb_s, s.profiles[0].ssid.as_str()), (30, "Home"));
+        // Only the values that differ from the defaults stay local.
+        assert_eq!(
+            d.settings_state().local,
+            Field::Profiles.bit() | Field::AdminToken.bit() | Field::CheckinUsbS.bit()
+        );
+        assert_eq!(call(&mut d, "GET", "settings", "", b"", ADMIN, false).status, 200);
     }
 }
 

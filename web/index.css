@@ -259,6 +259,12 @@ small.detail {
   line-height: 1.35;
 }
 
+.identity {
+  margin: 0 0 4px;
+  font: 20px monospace;
+  letter-spacing: 1px;
+}
+
 .device-id {
   font: bold 12px monospace;
   letter-spacing: 1px;
@@ -347,4 +353,23 @@ canvas {
   border-radius: 6px;
   background: white;
   image-rendering: pixelated;
+}
+
+/* Where a setting comes from: its own value, the relay's, or the firmware default. */
+.source {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.source[data-state="local"] {
+  color: inherit;
+  font-weight: 700;
+}
+
+.source button {
+  margin-left: 4px;
+  padding: 0 6px;
+  font-size: 12px;
 }

@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 (2026-12-19)
+
+- Settings from the relay: Wi-Fi networks, admin token, power mode, check-in intervals and jitter, redraw, refresh
+  hour, status line, maintenance timeout, stay-awake and sounds, with the display's name on the relay as hostname.
+  Each setting is local or follows the relay (or the firmware default before the relay sends settings); a local
+  value wins, and one equal to the relay's follows it again. The settings page marks each, with ↺ per setting,
+  **Revert** and **Use relay**. The relay's record arrives at check-in before content and firmware, and survives
+  removal. A record from older firmware keeps its values as local ones where they differ from the defaults. Needs a
+  relay from the same change; with an older relay nothing changes.
+- Rollback: firmware before this change cannot read a record holding the relay's settings or a hashed token, and
+  runs read-only until a factory reset. An image on trial therefore takes no relay settings until it is confirmed,
+  so a failed trial rolls back to a readable record.
+- The admin token is stored as a salted PBKDF2-HMAC-SHA256 hash once a new token is set; checked tokens are
+  remembered in RAM, as a check takes about a tenth of a second.
+- Enters maintenance when the relay asks at a check-in, after taking that visit's settings and content. Pressing
+  green to check in then shows the maintenance access screen; a timer wake keeps the content on the panel.
+- The web page shows the display's name from its relay in bold, then its ID, in large type above the firmware line.
+  The browser tab carries the name too. The line below now starts with `FIRMWARE` and no longer repeats the ID.
+- Reports back at once: a delivered frame now on the panel, settings taken from the relay or saved on the page, and
+  in maintenance the page's address as it comes and goes, so the relay links to the page. Settings taken on a link
+  are reported on the same link; a refresh, with the link closed, is followed by a new check-in. Leaving
+  maintenance checks in once more. The relay hears what the panel shows within seconds, not at the next check-in.
+- A display with Wi-Fi but no relay stays in maintenance instead of sleeping. On battery below 3.5 V it sleeps and
+  wakes only on a button.
 
 - The SY6974B charger is read at each wake, before every check-in and every 5 s in maintenance (I2C 0x6b on
   GPIO39/40, read-only), so plugging USB in or out shows without a restart: on battery, charging, charged or
@@ -12,7 +35,13 @@
 - The web page shows only the overview cards and the relay pairing until the admin token is accepted; the other
   tabs, panel buttons, check-in and events stay hidden instead of showing empty or default contents.
 - A firmware transfer whose link drops reconnects to the relay in the same wake and resumes at the next missing
-  chunk, up to three times, instead of starting over at a later check-in.
+  chunk, instead of starting over at a later check-in. A relay answering busy is asked again after 3 s. Either goes
+  on until 60 s pass without a new chunk (`FIRMWARE_RESUME_S`), so a busy moment beside another display's check-in
+  no longer ends the update.
+- Quieter console: NimBLE's and esp32-nimble's per-step GATT lines are off (warnings from NimBLE and errors stay).
+  Link work shows as `Check-in:`, `Settings:`, `Content:` and `Firmware:` lines; the fast-link line appears only
+  when the relay refuses part of it. The Wi-Fi libraries and esp-idf-svc log warnings and errors only; maintenance
+  Wi-Fi shows as `Wi-Fi:` lines instead: joined with address and signal, not joined, lost, and off.
 - The battery voltage is read at each wake (GPIO21 enables the divider on GPIO1, as Seeed documents it) and reported
   in `Hello`, the status API, the diagnostics screen and the web page, with a charge estimate from Seeed's curve.
 - A status line over content in the bottom-left corner, `43% 0a1b2c3d4e5f #65 2026-12-19 14:05`: battery, display

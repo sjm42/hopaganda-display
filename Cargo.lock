@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "hopaganda-display"
-version = "1.0.6"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "axum",
@@ -988,11 +988,16 @@ dependencies = [
 
 [[package]]
 name = "hopaganda-proto"
-version = "1.1.0"
+version = "1.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
 
 [[package]]
 name = "hopaganda-render"
-version = "1.0.1"
+version = "1.2.0"
 dependencies = [
  "miniz_oxide 0.9.1",
  "png",

@@ -6,8 +6,9 @@ use hopaganda_proto::{
     firmware::{BLOCK_BYTES, DISPLAY_PROJECT, Header},
     link::{
         self, Features, FirmwareOffer, FrameOffer, FrameState, Hello, Reject, Request as LinkRequest,
-        Response as LinkResponse,
+        Response as LinkResponse, SettingsOffer, SettingsState,
     },
+    settings::{DisplaySettings, fingerprint},
 };
 
 /// Enrollment scans this long for an enrolling relay before giving up.
@@ -49,6 +50,14 @@ pub fn relay_offset(answer: &[u8], now_ms: u64) -> Option<i64> {
 pub fn relay_utc_offset(answer: &[u8]) -> Option<i16> {
     match link::decode_response(answer) {
         Ok(LinkResponse::Welcome { utc_offset_min, .. }) => utc_offset_min,
+        _ => None,
+    }
+}
+
+/// The relay's settings for this display from its `Welcome`, when it names them.
+pub fn settings_offer(answer: &[u8]) -> Option<SettingsOffer> {
+    match link::decode_response(answer) {
+        Ok(LinkResponse::Welcome { settings, .. }) => settings,
         _ => None,
     }
 }
@@ -144,7 +153,12 @@ impl<S: Store, F: Slots> Display<S, F> {
             height: panel::HEIGHT,
             format: panel::FORMAT.id(),
             features: Features(
-                Features::BATTERY | Features::BUTTONS | Features::BUZZER | Features::LED | Features::LOCAL_TIME,
+                Features::BATTERY
+                    | Features::BUTTONS
+                    | Features::BUZZER
+                    | Features::LED
+                    | Features::LOCAL_TIME
+                    | Features::SETTINGS,
             ),
             start,
             battery_mv: self.battery_mv,
@@ -153,8 +167,64 @@ impl<S: Store, F: Slots> Display<S, F> {
             // A corrupt stored frame is reported as absent so the relay sends a complete one.
             stored: stored.filter(|_| !self.corrupt),
             applied,
+            settings: Some(self.settings_state()),
+            address: self.address,
         }))
         .map_err(|_| Error::Malformed)
+    }
+
+    /// The relay record this display holds and the fields it sets itself, for `Hello`.
+    pub fn settings_state(&self) -> SettingsState {
+        SettingsState {
+            fingerprint: self.state.relay_settings.as_ref().map(|r| r.fingerprint),
+            local: self.state.settings.fields(),
+        }
+    }
+
+    /// Whether the record a `Welcome` names differs from the one held.
+    pub fn settings_wanted(&self, offer: &SettingsOffer) -> bool {
+        self.state
+            .relay_settings
+            .as_ref()
+            .is_none_or(|r| r.fingerprint != offer.fingerprint)
+    }
+
+    /// The relay asked: drop every local value and inherit all fields.
+    pub fn drop_local_settings(&mut self, uptime: u64) -> Result<()> {
+        if self.state.settings == settings::Local::default() {
+            return Ok(());
+        }
+        let mut next = self.state.clone();
+        next.settings = settings::Local::default();
+        self.commit(next)?;
+        self.event(uptime, "Local settings dropped at the relay's request");
+        Ok(())
+    }
+
+    /// Take the relay's answer to `Settings`. Local values equal to the new ones become inherited. A record that does
+    /// not decode or holds a value out of limits is refused whole, and the one held stays.
+    pub fn take_relay_settings(&mut self, answer: &[u8], uptime: u64) -> Result<()> {
+        let Ok(LinkResponse::Settings(bytes)) = link::decode_response(answer) else {
+            self.event(uptime, "Relay settings answer unexpected");
+            return Err(Error::Malformed);
+        };
+        let values = match DisplaySettings::decode(bytes) {
+            Ok(values) => values,
+            Err(_) => {
+                self.event(uptime, "Relay settings refused");
+                return Err(Error::Settings);
+            }
+        };
+        let relay = settings::RelaySettings {
+            fingerprint: fingerprint(bytes),
+            values,
+        };
+        let mut next = self.state.clone();
+        settings::collapse(&mut next.settings, Some(&relay));
+        next.relay_settings = Some(relay);
+        self.commit(next)?;
+        self.event(uptime, "Relay settings received");
+        Ok(())
     }
 
     /// Apply a relay answer. `peer` is the relay's identity address on this link; `enrolling` says whether the display
