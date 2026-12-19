@@ -125,12 +125,17 @@ fn download(url: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Reconnects allowed per transfer after the link drops.
+const RECONNECTS: u32 = 3;
+
 /// Install a firmware package from the relay over an open link: fetch it chunk by chunk, write each inflated 64 KiB
 /// block to the update slot and activate the image once both digests match. Dropping an unfinished update aborts it.
+/// When the link drops, `reconnect` opens a new one to the same relay and the transfer resumes where it stopped.
 pub(super) fn over_link(
     link: &mut ble::Link,
     offer: &hopaganda_proto::link::FirmwareOffer<'_>,
     feed: &dyn Fn(),
+    reconnect: &mut dyn FnMut() -> anyhow::Result<ble::Link>,
 ) -> anyhow::Result<()> {
     use hopaganda_proto::link::{Request, Response, decode_response, encode_request};
     link.fast();
@@ -139,16 +144,28 @@ pub(super) fn over_link(
     let mut ota = EspOta::new()?;
     // Sequential writes erase only what they cover, so starting before the first block erases nothing.
     let mut update = ota.initiate_update_with_known_size(sys::OTA_WITH_SEQUENTIAL_WRITES as usize)?;
-    let (mut written, mut writing, mut reported) = (0usize, 0, 0);
+    let (mut written, mut writing, mut reported, mut reconnects) = (0usize, 0, 0, 0);
     let rate = |bytes: u32| f64::from(bytes) / (millis() - began).max(1) as f64;
     while let Some(offset) = transfer.next_offset() {
         let request = encode_request(&Request::FirmwareFetch {
             digest: offer.digest,
             offset,
         })?;
-        let answer = link
-            .request(&request)
-            .map_err(|f| anyhow::anyhow!("{} at byte {offset}", f.text()))?;
+        let answer = match link.request(&request) {
+            Ok(answer) => answer,
+            Err(failure) if reconnects < RECONNECTS => {
+                reconnects += 1;
+                println!(
+                    "Firmware: {} at byte {offset}; reconnecting to resume ({reconnects} of {RECONNECTS})",
+                    failure.text()
+                );
+                feed();
+                *link = reconnect().map_err(|e| anyhow::anyhow!("cannot resume at byte {offset}: {e:#}"))?;
+                link.fast();
+                continue;
+            }
+            Err(failure) => anyhow::bail!("{} at byte {offset}", failure.text()),
+        };
         let (at, data) = match decode_response(&answer) {
             Ok(Response::Chunk { offset, data }) => (offset, data),
             other => anyhow::bail!("relay answered {other:?} at byte {offset}"),

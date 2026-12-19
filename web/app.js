@@ -16,7 +16,7 @@ const PALETTE = [
 ];
 const settingFields = [
   "hostname", "admin_token", "power_mode", "checkin_battery_s", "checkin_usb_s", "checkin_jitter_s",
-  "min_redraw_s", "maintenance_refresh_s", "maintenance_idle_s", "sounds", "stay_awake",
+  "min_redraw_s", "refresh_hour", "maintenance_idle_s", "status_line", "sounds", "stay_awake",
 ];
 
 let token = loadToken();
@@ -229,6 +229,10 @@ function showSession(status) {
   el("token").hidden = status.admin;
   el("unlock").hidden = status.admin;
   el("lock").hidden = !status.admin;
+  // Everything but the status needs administration: show only what this access can use.
+  for (const node of document.querySelectorAll("[data-access]")) node.hidden = !status.admin;
+  const tab = document.querySelector(`[data-tab="${active}"]`);
+  if (tab?.hidden) show("overview").catch(() => {});
 }
 
 async function refresh() {
@@ -268,6 +272,13 @@ async function refresh() {
           relayClock,
         ],
       },
+    Battery: {
+      value: system.battery_mv == null ? "Not measured" : `${system.battery_pct} %`,
+      details: [
+        system.battery_mv == null ? "No plausible reading at this wake" : `${(system.battery_mv / 1000).toFixed(2)} V`,
+        POWER[system.power] ?? "Power source unknown",
+      ],
+    },
     Time: system.utc ? clockText(system.utc) : { value: "Not set", details: ["NTP or a relay check-in sets it"] },
     Start: system.wake ?? "—",
     Update: system.ota < 0 ? "Failed" : system.ota ? "Downloading" : "Idle",
@@ -304,6 +315,14 @@ async function refresh() {
 }
 
 /** Link results arrive as lower-case phrases: start them in upper case, and write "ok" as "OK". */
+/** The charger's report, as the status API names it. */
+const POWER = {
+  battery: "On battery",
+  charging: "Charging",
+  charged: "Charged, on external power",
+  external: "External power, not charging",
+};
+
 function capitalized(text) {
   return /^ok\b/.test(text) ? `OK${text.slice(2)}` : text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+- The SY6974B charger is read at each wake, before every check-in and every 5 s in maintenance (I2C 0x6b on
+  GPIO39/40, read-only), so plugging USB in or out shows without a restart: on battery, charging, charged or
+  external power without charging. It goes to the relay in the reordered `Hello`, to the console, the diagnostics
+  screen, the web page's Battery card and the status line (`43%+` charging, `43%=` on external power).
+- Power mode Auto now uses the USB check-in interval while the charger reports external power.
+- Firmware from the relay is not even asked for on battery below 3.70 V (about 45 %); external power or a missing
+  reading does not hold it back.
+- The web page shows only the overview cards and the relay pairing until the admin token is accepted; the other
+  tabs, panel buttons, check-in and events stay hidden instead of showing empty or default contents.
+- A firmware transfer whose link drops reconnects to the relay in the same wake and resumes at the next missing
+  chunk, up to three times, instead of starting over at a later check-in.
+- The battery voltage is read at each wake (GPIO21 enables the divider on GPIO1, as Seeed documents it) and reported
+  in `Hello`, the status API, the diagnostics screen and the web page, with a charge estimate from Seeed's curve.
+- A status line over content in the bottom-left corner, `43% 0a1b2c3d4e5f #65 2026-12-19 14:05`: battery, display
+  ID, revision and when that content first reached the panel, in the relay's local time. Unknown values show as
+  `--%`, `#--` and `????-??-?? ??:??`. The setting `status_line`, on by default, turns it off; the stored frame is
+  never changed. The diagnostics and maintenance screens always carry it, with the stored content's revision and
+  arrival; text rows on local screens stop above it.
+- The daily refresh happens at a local hour (`refresh_hour`, 3 by default) instead of 24 hours after the last
+  refresh, using the UTC offset the relay sends. Without a set clock it falls back to a day after the last refresh.
+  `maintenance_refresh_s` is read from older records and dropped.
+- Hello announces the battery and local time features. The UTC offset and the content time are kept in system NVS,
+  beside the display record, so a rollback to 1.0.0 still reads the record. Settings are stored only when changed
+  from their defaults, for the same reason.
+- The maintenance screen carries QR codes: on the setup network one to join it and one to open the web page, on a
+  saved network one to open the page. Local screens set every line in one size, the largest that fits.
+
 ## 1.0.0 (2026-12-19)
 
 The first release of the standalone system: relay, displays and no central service. Developed as 0.2.0.

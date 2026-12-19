@@ -27,9 +27,9 @@
 
     <nav class="tabs" aria-label="Display sections">
       <button type="button" data-tab="overview" aria-current="true">Overview</button>
-      <button type="button" data-tab="image">Image</button>
-      <button type="button" data-tab="settings">Settings</button>
-      <button type="button" data-tab="tools">Maintenance</button>
+      <button type="button" data-tab="image" data-access hidden>Image</button>
+      <button type="button" data-tab="settings" data-access hidden>Settings</button>
+      <button type="button" data-tab="tools" data-access hidden>Maintenance</button>
     </nav>
 
     <main>
@@ -42,7 +42,7 @@
           timeout. A panel refresh takes about half a minute; the page keeps working meanwhile.</p>
         <div class="grid" id="cards"></div>
 
-        <article class="panel">
+        <article class="panel" data-access hidden>
           <h2>Panel</h2>
           <div class="row">
             <button type="button" data-screen="content">Show stored image</button>
@@ -55,14 +55,14 @@
         <article class="panel">
           <h2>Relay</h2>
           <p id="relayState" class="hint">Unknown</p>
-          <div class="row">
+          <div class="row" data-access hidden>
             <button type="button" id="checkin" data-job="checkin" hidden>Check in now</button>
           </div>
         </article>
 
-        <article class="panel">
+        <article class="panel" data-access hidden>
           <h2>Recent events</h2>
-          <pre id="events">Unlock to view recent activity.</pre>
+          <pre id="events"></pre>
         </article>
       </section>
 
@@ -112,7 +112,7 @@
               <label>
                 Power mode
                 <select id="power_mode">
-                  <option value="auto">Auto (battery until detection exists)</option>
+                  <option value="auto">Auto (the charger tells battery from USB)</option>
                   <option value="battery">Battery</option>
                   <option value="usb">USB</option>
                 </select>
@@ -134,14 +134,16 @@
                 <input id="min_redraw_s" type="number" min="0" max="604800">
               </label>
               <label>
-                Maintenance refresh, seconds
-                <input id="maintenance_refresh_s" type="number" min="3600" max="604800">
+                Daily refresh at, hour
+                <input id="refresh_hour" type="number" min="0" max="23">
+                <small>Local time from the relay, 0–23. Redraws the panel once a day to keep the e-paper image fresh.</small>
               </label>
               <label>
                 Maintenance idle timeout, seconds
                 <input id="maintenance_idle_s" type="number" min="60" max="86400">
               </label>
             </div>
+            <label><input id="status_line" type="checkbox"> Status line on content: battery, ID, revision and update time</label>
             <label><input id="sounds" type="checkbox"> Confirmation sounds</label>
             <label><input id="stay_awake" type="checkbox"> Development: stay in maintenance instead of sleeping</label>
           </article>

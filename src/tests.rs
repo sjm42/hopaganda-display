@@ -210,6 +210,35 @@ fn detects_corrupt_slots_and_accepts_a_resend() {
 }
 
 #[test]
+fn settings_records_stay_compatible_both_ways() {
+    use crate::settings::Settings;
+    // A record from before the daily refresh hour carries the old interval: it loads, and the key is dropped.
+    let old: Settings = serde_json::from_str(r#"{"maintenance_refresh_s":86400,"sounds":false}"#).unwrap();
+    assert_eq!((old.refresh_hour, old.status_line, old.sounds), (3, true, false));
+    let written = serde_json::to_value(&old).unwrap();
+    // Defaults are left out, so firmware from before these fields still reads the record.
+    for key in ["maintenance_refresh_s", "refresh_hour", "status_line"] {
+        assert!(written.get(key).is_none(), "{key}");
+    }
+    let changed = serde_json::to_value(Settings {
+        refresh_hour: 4,
+        status_line: false,
+        ..old
+    })
+    .unwrap();
+    assert_eq!(
+        (changed["refresh_hour"].as_u64(), changed["status_line"].as_bool()),
+        (Some(4), Some(false))
+    );
+    // The settings page always gets both values, defaults included.
+    let page = Settings::default().sanitized().unwrap();
+    assert_eq!(
+        (page["refresh_hour"].as_u64(), page["status_line"].as_bool()),
+        (Some(3), Some(true))
+    );
+}
+
+#[test]
 fn rejects_tampered_or_foreign_records() {
     let (memory, flash, mut d) = fresh();
     d.accept(&stream(1).0, upload(1), 1).unwrap();
@@ -273,7 +302,7 @@ fn api_access_rules() {
     );
     assert!(d.settings().stay_awake);
     assert_eq!(d.settings().profiles[0].password, "fictional-pass");
-    let invalid = json!({"maintenance_refresh_s":5});
+    let invalid = json!({"refresh_hour":24});
     assert_eq!(
         call(
             &mut d,
@@ -390,6 +419,7 @@ mod relay_link {
             relay,
             status,
             utc_ms: None,
+            utc_offset_min: None,
         })
         .unwrap()
     }
@@ -441,6 +471,7 @@ mod relay_link {
                 relay: RELAY,
                 status: Status::Known,
                 utc_ms,
+                utc_offset_min: None,
             })
             .unwrap()
         };

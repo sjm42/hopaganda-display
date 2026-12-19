@@ -45,6 +45,14 @@ pub fn relay_offset(answer: &[u8], now_ms: u64) -> Option<i64> {
     (relay_ms >= CALENDAR_MS && now_ms >= CALENDAR_MS).then(|| relay_ms as i64 - now_ms as i64)
 }
 
+/// The relay's UTC offset in minutes from its `Welcome`, when it sends one.
+pub fn relay_utc_offset(answer: &[u8]) -> Option<i16> {
+    match link::decode_response(answer) {
+        Ok(LinkResponse::Welcome { utc_offset_min, .. }) => utc_offset_min,
+        _ => None,
+    }
+}
+
 /// UTC seconds as `2026-12-18 14:05:09 UTC`.
 pub fn utc_text(seconds: u64) -> String {
     // Civil date from days since the epoch (Howard Hinnant's algorithm).
@@ -131,17 +139,20 @@ impl<S: Store, F: Slots> Display<S, F> {
             display: self.id,
             model: LINK_MODEL,
             firmware: VERSION,
+            build: self.build,
             width: panel::WIDTH,
             height: panel::HEIGHT,
             format: panel::FORMAT.id(),
-            features: Features(Features::BUTTONS | Features::BUZZER | Features::LED),
+            features: Features(
+                Features::BATTERY | Features::BUTTONS | Features::BUZZER | Features::LED | Features::LOCAL_TIME,
+            ),
+            start,
+            battery_mv: self.battery_mv,
+            power: self.power,
+            relay_rssi_dbm,
             // A corrupt stored frame is reported as absent so the relay sends a complete one.
             stored: stored.filter(|_| !self.corrupt),
             applied,
-            battery_mv: None,
-            start,
-            relay_rssi_dbm,
-            build: self.build,
         }))
         .map_err(|_| Error::Malformed)
     }

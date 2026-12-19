@@ -1,6 +1,6 @@
 [package]
 name = "hopaganda-display"
-version = "1.0.0"
+version = "1.0.6"
 authors = ["Sami J. Mäkinen <sjm@iki.fi>"]
 edition = "2024"
 resolver = "3"
@@ -16,6 +16,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 # Display firmware packages from the relay arrive as zlib blocks.
 miniz_oxide = "0.9"
+# QR codes on the maintenance screen: the renderer's encoder, which keeps its own drawing private.
+qrcodegen = "1.8"
 
 [profile.release]
 opt-level = "z"
@@ -47,3 +49,5 @@ flate2 = "1.1"
 [dev-dependencies]
 # Host previews of the local screens.
 hopaganda-render = { path = "../hopaganda-render", features = ["png"] }
+# An independent decoder reads back the maintenance screen's QR codes.
+rqrr = "0.11"

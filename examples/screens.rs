@@ -43,19 +43,47 @@ fn main() -> ExitCode {
                     "Image r1 8a3140ea3d4e",
                     "Shown r1 (upload)",
                 ]),
-            ),
+            )
+            .and_then(|frame| screens::status_overlay(&frame, "43% 0a1b2c3d4e5f #1 2026-12-19 14:05")),
         ),
         (
             "maintenance",
-            screens::text_screen(
+            screens::access_screen(
                 "MAINTENANCE",
                 &lines(&[
                     "Wi-Fi Hopaganda-D-3d4e5f",
                     "Password K7M2QX9D",
                     "Open http://10.42.42.1/",
-                    "",
+                    "Press GREEN to check in",
                     "Press LEFT to leave",
                 ]),
+                &[
+                    screens::Code {
+                        caption: "Join",
+                        text: &hopaganda_render::qr::wifi_payload("Hopaganda-D-3d4e5f", "K7M2QX9D"),
+                    },
+                    screens::Code {
+                        caption: "Open",
+                        text: "http://10.42.42.1/",
+                    },
+                ],
+            )
+            .and_then(|frame| screens::status_overlay(&frame, "--% 0a1b2c3d4e5f #-- ????-??-?? ??:??")),
+        ),
+        (
+            "maintenance-network",
+            screens::access_screen(
+                "MAINTENANCE",
+                &lines(&[
+                    "Network Example",
+                    "Open http://192.0.2.10/",
+                    "Press GREEN to check in",
+                    "Press LEFT to leave",
+                ]),
+                &[screens::Code {
+                    caption: "Open",
+                    text: "http://192.0.2.10/",
+                }],
             ),
         ),
         (
@@ -71,6 +99,16 @@ fn main() -> ExitCode {
             ),
         ),
         ("test-pattern", screens::test_pattern()),
+        (
+            "status-line",
+            screens::test_pattern()
+                .and_then(|content| screens::status_overlay(&content, "43% 0a1b2c3d4e5f #65 2026-12-19 14:05")),
+        ),
+        (
+            "status-line-unknown",
+            screens::test_pattern()
+                .and_then(|content| screens::status_overlay(&content, "--% 0a1b2c3d4e5f #-- ????-??-?? ??:??")),
+        ),
     ];
     for (name, frame) in screens {
         let path = dir.join(format!("{name}.png"));

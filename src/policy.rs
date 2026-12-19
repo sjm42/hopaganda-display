@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Wake decisions. Three questions per wake: is a check-in due, did the pixels change, is a refresh due anyway?
 
-use crate::settings::Settings;
+use crate::{
+    settings::Settings,
+    status::{self, Moment},
+};
 
 /// Why the firmware is running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +87,8 @@ pub enum Reason {
     PowerUp,
     Recovery,
     Manual,
-    Maintenance,
+    /// The daily refresh at the configured local hour.
+    Daily,
     Upload,
     Reset,
     /// A frame delivered by the relay.
@@ -110,6 +114,8 @@ pub struct Context<'a> {
     pub gesture: Gesture,
     /// Seconds since the last physical refresh, if known across sleep.
     pub since_refresh_s: Option<u64>,
+    /// The calendar clock, once NTP or the relay has set it.
+    pub clock: Option<Clock>,
     /// Consecutive panic, watchdog or brownout restarts including this one.
     pub abnormal_streak: u8,
     /// Running an OTA image that has not been confirmed yet.
@@ -159,10 +165,8 @@ pub fn plan(ctx: &Context<'_>) -> Plan {
         Start::PowerOn | Start::Reset => Plan::Show(Screen::Best, Reason::PowerUp),
         Start::Abnormal if ctx.abnormal_streak <= MAX_ABNORMAL_REDRAWS => Plan::Show(Screen::Best, Reason::Recovery),
         Start::Abnormal => Plan::Sleep,
-        Start::Timer | Start::Button => match ctx.since_refresh_s {
-            Some(elapsed) if elapsed < u64::from(ctx.settings.maintenance_refresh_s) => Plan::Sleep,
-            _ => Plan::Show(Screen::Best, Reason::Maintenance),
-        },
+        Start::Timer | Start::Button if refresh_due(ctx) => Plan::Show(Screen::Best, Reason::Daily),
+        Start::Timer | Start::Button => Plan::Sleep,
     }
 }
 
@@ -174,9 +178,42 @@ pub fn checks_in(ctx: &Context<'_>, plan: Plan) -> bool {
         && matches!(plan, Plan::Show(Screen::Best, _) | Plan::Sleep)
 }
 
-/// Seconds to sleep: the next check-in with jitter, or earlier if the maintenance refresh falls due first.
-/// After repeated abnormal restarts back off to an hour.
-pub fn sleep_seconds(settings: &Settings, since_refresh_s: Option<u64>, abnormal_streak: u8, random: u32) -> u64 {
+/// The calendar time at a wake, and the last physical refresh in UTC seconds when known across sleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    pub now: Moment,
+    pub last_refresh: Option<u64>,
+}
+
+/// Without a calendar clock the daily refresh falls back to this long after the last one.
+pub const DAY_S: u64 = 86_400;
+
+/// Whether the daily refresh is due: its local hour passed since the last refresh, or without a calendar clock a day
+/// went by. An unknown last refresh counts as due.
+fn refresh_due(ctx: &Context<'_>) -> bool {
+    match (ctx.clock, ctx.since_refresh_s) {
+        (
+            Some(Clock {
+                now,
+                last_refresh: Some(last),
+            }),
+            _,
+        ) => status::refresh_due(now, last, ctx.settings.refresh_hour),
+        (_, Some(elapsed)) => elapsed >= DAY_S,
+        (_, None) => true,
+    }
+}
+
+/// Seconds to sleep: the next check-in with jitter, or earlier if the daily refresh falls due first. After repeated
+/// abnormal restarts back off to an hour.
+pub fn sleep_seconds(
+    settings: &Settings,
+    external: bool,
+    now: Option<Moment>,
+    since_refresh_s: Option<u64>,
+    abnormal_streak: u8,
+    random: u32,
+) -> u64 {
     if abnormal_streak > MAX_ABNORMAL_REDRAWS {
         return 3600;
     }
@@ -185,8 +222,11 @@ pub fn sleep_seconds(settings: &Settings, since_refresh_s: Option<u64>, abnormal
     } else {
         u64::from(random % (settings.checkin_jitter_s + 1))
     };
-    let checkin = u64::from(settings.checkin_s()) + jitter;
-    let refresh = u64::from(settings.maintenance_refresh_s).saturating_sub(since_refresh_s.unwrap_or(0));
+    let checkin = u64::from(settings.checkin_s(external)) + jitter;
+    let refresh = match now {
+        Some(now) => status::next_refresh(now, settings.refresh_hour).saturating_sub(now.utc),
+        None => DAY_S.saturating_sub(since_refresh_s.unwrap_or(0)),
+    };
     checkin.min(refresh.max(10))
 }
 
@@ -199,6 +239,7 @@ mod tests {
             start,
             gesture,
             since_refresh_s: since,
+            clock: None,
             abnormal_streak: 0,
             unverified_image: false,
             relay_trial: false,
@@ -233,14 +274,14 @@ mod tests {
             Plan::Show(Screen::Best, Reason::PowerUp)
         );
         assert_eq!(plan(&ctx(Start::Timer, Gesture::None, Some(60), &s)), Plan::Sleep);
+        // Without a calendar clock: a day after the last refresh, or at once when that is unknown.
         assert_eq!(
             plan(&ctx(Start::Timer, Gesture::None, Some(86400), &s)),
-            Plan::Show(Screen::Best, Reason::Maintenance)
+            Plan::Show(Screen::Best, Reason::Daily)
         );
-        // Unknown elapsed time after sleep is treated as due.
         assert_eq!(
             plan(&ctx(Start::Timer, Gesture::None, None, &s)),
-            Plan::Show(Screen::Best, Reason::Maintenance)
+            Plan::Show(Screen::Best, Reason::Daily)
         );
         assert_eq!(plan(&ctx(Start::Button, Gesture::CheckIn, Some(1), &s)), Plan::CheckIn);
     }
@@ -283,7 +324,7 @@ mod tests {
         assert_eq!(plan(&c), Plan::Show(Screen::Best, Reason::Recovery));
         c.abnormal_streak = 3;
         assert_eq!(plan(&c), Plan::Sleep);
-        assert_eq!(sleep_seconds(&s, None, 3, 0), 3600);
+        assert_eq!(sleep_seconds(&s, false, None, None, 3, 0), 3600);
     }
 
     #[test]
@@ -311,13 +352,65 @@ mod tests {
         );
     }
 
+    /// 2026-12-19 12:05:00 UTC, 14:05 in Helsinki.
+    const NOON: u64 = 1_797_681_900;
+
+    #[test]
+    fn the_daily_refresh_follows_the_local_hour() {
+        let s = Settings::default();
+        let at = |utc, last| {
+            let mut c = ctx(Start::Timer, Gesture::None, Some(utc - last), &s);
+            c.clock = Some(Clock {
+                now: Moment { utc, offset_min: 120 },
+                last_refresh: Some(last),
+            });
+            plan(&c)
+        };
+        // Refreshed at 14:05 yesterday: due after 03:00 today, whatever the 24-hour count says.
+        assert_eq!(at(NOON, NOON - 86_400), Plan::Show(Screen::Best, Reason::Daily));
+        // Refreshed at 04:00 today: not due until 03:00 tomorrow.
+        assert_eq!(at(NOON, NOON - 10 * 3600 - 5 * 60), Plan::Sleep);
+        // At 02:59 tomorrow still not due, at 03:00 due.
+        let three = NOON + 12 * 3600 + 55 * 60;
+        assert_eq!(at(three - 60, NOON - 10 * 3600), Plan::Sleep);
+        assert_eq!(at(three, NOON - 10 * 3600), Plan::Show(Screen::Best, Reason::Daily));
+    }
+
     #[test]
     fn sleep_is_bounded_by_checkin_and_refresh() {
         let s = Settings::default();
-        assert_eq!(sleep_seconds(&s, Some(0), 0, 0), 1800);
-        assert_eq!(sleep_seconds(&s, Some(0), 0, 121), 1800);
-        assert_eq!(sleep_seconds(&s, Some(0), 0, 120), 1920);
-        assert_eq!(sleep_seconds(&s, Some(86000), 0, 0), 400);
-        assert_eq!(sleep_seconds(&s, Some(90000), 0, 0), 10);
+        assert_eq!(sleep_seconds(&s, false, None, Some(0), 0, 0), 1800);
+        assert_eq!(sleep_seconds(&s, false, None, Some(0), 0, 121), 1800);
+        assert_eq!(sleep_seconds(&s, false, None, Some(0), 0, 120), 1920);
+        assert_eq!(sleep_seconds(&s, false, None, Some(86000), 0, 0), 400);
+        assert_eq!(sleep_seconds(&s, false, None, Some(90000), 0, 0), 10);
+        // With a clock: until 03:00 local when that comes before the check-in. 02:50 local is 00:50 UTC.
+        let ten_to_three = Moment {
+            utc: NOON + 12 * 3600 + 45 * 60,
+            offset_min: 120,
+        };
+        assert_eq!(sleep_seconds(&s, false, Some(ten_to_three), Some(0), 0, 0), 600);
+        let noon = Moment {
+            utc: NOON,
+            offset_min: 120,
+        };
+        assert_eq!(sleep_seconds(&s, false, Some(noon), Some(0), 0, 0), 1800);
+    }
+
+    #[test]
+    fn auto_power_mode_follows_external_power() {
+        let mut s = Settings {
+            checkin_battery_s: 1800,
+            checkin_usb_s: 300,
+            checkin_jitter_s: 0,
+            ..Settings::default()
+        };
+        assert_eq!(sleep_seconds(&s, false, None, Some(0), 0, 0), 1800);
+        assert_eq!(sleep_seconds(&s, true, None, Some(0), 0, 0), 300);
+        // An explicit mode ignores the charger.
+        s.power_mode = crate::PowerMode::Battery;
+        assert_eq!(sleep_seconds(&s, true, None, Some(0), 0, 0), 1800);
+        s.power_mode = crate::PowerMode::Usb;
+        assert_eq!(sleep_seconds(&s, false, None, Some(0), 0, 0), 300);
     }
 }

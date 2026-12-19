@@ -18,7 +18,7 @@ Read [board notes](docs/hardware-e1002.md), [power policy](docs/power-management
 
 Use the ESP Rust toolchain and a tested ESP-IDF for `xtensa-esp32s3-espidf`. Once the project exists run `cargo check`, `cargo clippy` and `cargo build --release` with target and version recorded. Test bounded decompression and packing on Linux where practical. The operator normally flashes via `ESPFLASH_PORT`. Confirm board and backup before requesting hardware steps. Never claim physical refresh on transfer alone.
 
-Keep genuine power-on distinct from timer wake. Preserve valid pixels offline. Test colour bars, rotation, durable replacement, pairing and delayed reports. Measure sleep before optimizing. Short development polling must not force rapid panel cycles. Keep results and assumptions separate.
+Keep genuine power-on distinct from timer wake. Preserve valid pixels offline. Test colour bars, orientation, durable replacement, pairing and delayed reports. Measure sleep before optimizing. Short development polling must not force rapid panel cycles. Keep results and assumptions separate.
 
 ## Working agreements
 

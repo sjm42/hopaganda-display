@@ -62,16 +62,20 @@ when none exists, or an invalid-image screen when the stored stream fails verifi
 
 Maintenance tries the saved Wi-Fi networks in order. If none connects, it opens a WPA2 setup network named
 `Hopaganda-D-<last six ID digits>` with a fresh password, shown on the panel and the USB console. Open
-`http://10.42.42.1/` there. On the setup network an untokened sign accepts administration, so set an admin token
-before adding networks. Elsewhere every endpoint except `GET /api/v1/status` needs the token. Leave with the **left**
-button, the web page, or after the idle timeout (15 minutes by default). The panel then returns to the stored image if
+`http://10.42.42.1/` there. The panel shows two QR codes: **Join** logs a phone into the setup network, **Open**
+opens the page. On a saved network it shows the sign's address and one **Open** code. On the setup network an
+untokened sign accepts administration, so set an admin token before adding networks. Elsewhere every endpoint
+except `GET /api/v1/status` needs the token. Leave with the **left** button, the web page, or after the idle
+timeout (15 minutes by default). The panel then returns to the stored image if
 maintenance replaced it. The development setting **Stay in maintenance** keeps the sign awake and serving.
 After a restart it still draws the best image once before entering maintenance.
 
 The page header shows two badges. The maintenance badge shows the time left before the idle timeout, or a stay-awake,
 update or leaving state. It turns to **Offline** when the sign stops answering. The access badge shows **Admin** only
 when the sign accepts the entered token, and **Admin · no token set** on an open setup network. A rejected token is
-cleared. Status and event polling do not count as activity, so an open page does not hold the sign awake.
+cleared. Without admin access the page shows only the overview cards and the relay pairing; the other tabs, the
+panel buttons, check-in and events appear once the token is accepted. Status and event polling do not count as
+activity, so an open page does not hold the sign awake.
 
 Development frames go through the **Image** tab, or with curl. The renderer can export a fixture:
 
@@ -160,14 +164,20 @@ Ask for each step only after the board and backup are confirmed. Record results 
 3. **Durability.** Upload a frame, power-cycle and check that it redraws once. Interrupt an upload and pull power
    during a slot write. The old frame must survive. Corrupt one slot with `espflash write-bin`. The invalid-image
    screen must appear and a resend must recover.
-4. **Wake.** Check that timer and button wakes report `timer` and `button`. A timer wake must not redraw before
-   `maintenance_refresh_s`, even after a failed refresh. A short development check-in must not cycle the panel. Test each gesture, including a press shorter
-   than the boot time.
+4. **Wake.** Check that timer and button wakes report `timer` and `button`. A timer wake must not redraw before the
+   next daily refresh at `refresh_hour`, even after a failed refresh. A short development check-in must not cycle the
+   panel. Test each gesture, including a press shorter than the boot time.
 5. **Pairing.** Enroll with the code; check the relay lists the display and the display shows *Paired*. Try a wrong code three
    times. Restart each end and check in with green. Remove the display on the relay and check it unpairs at the next
    check-in. Force-forget another and check the display reports *relay does not know this display*. Enroll two displays. Check
    in with relay Wi-Fi busy. Record the check-in time from the console.
 6. **Power.** Measure sleep current, a check-in wake, a no-change wake, maintenance and one refresh separately, on battery and USB.
+   Compare the console's `Battery:` reading with a meter at the battery connector; on USB it reads near full. The
+   same line names the charger's state: plug and unplug USB and check `charging`, `charged` and `on battery`, and the
+   `+` or `=` after the percentage on the status line. On battery below 3.70 V the display must skip firmware. Check
+   that the status line shows battery, ID, revision and the local time of the last new content, also on the
+   diagnostics and maintenance screens whatever the setting, and that the panel
+   redraws once at `refresh_hour` local time and not again until the next day.
 7. **Update.** Test OTA to a release image, then a `rollback` image that must return to the previous slot. Repeat
    through the relay: record the transfer rate from both consoles, cut a transfer by walking away, and check that a
    refused `rollback` package is not offered again.

@@ -12,6 +12,7 @@ pub mod panel;
 pub mod policy;
 pub mod screens;
 mod settings;
+pub mod status;
 
 pub use api::{Action, Request, Response, ota_allowed};
 #[cfg(target_os = "espidf")]
@@ -147,6 +148,10 @@ pub struct Display<S, F> {
     pub corrupt: bool,
     /// The running image's ELF SHA-256, as its application descriptor carries it. Set by the device after opening.
     pub build: Option<[u8; 32]>,
+    /// The battery voltage read at this wake, in millivolts. Set by the device after opening.
+    pub battery_mv: Option<u16>,
+    /// The power source and charging state read from the charger at this wake. Set by the device after opening.
+    pub power: Option<hopaganda_proto::link::Power>,
 }
 
 /// The first four bytes of a build in hex: what consoles and pages show, as the ESP-IDF boot log prints it.
@@ -174,6 +179,8 @@ impl<S: Store, F: Slots> Display<S, F> {
             events: VecDeque::new(),
             corrupt: false,
             build: None,
+            battery_mv: None,
+            power: None,
         };
         if let Some(bytes) = record {
             display.state = display.verify(bytes)?;

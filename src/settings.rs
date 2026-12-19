@@ -14,7 +14,7 @@ pub struct Profile {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PowerMode {
-    /// External power detection is not implemented yet, so Auto behaves as Battery.
+    /// The USB interval while the charger reports external power, else the battery interval.
     #[default]
     Auto,
     Battery,
@@ -32,7 +32,16 @@ pub struct Settings {
     pub checkin_usb_s: u32,
     pub checkin_jitter_s: u32,
     pub min_redraw_s: u32,
-    pub maintenance_refresh_s: u32,
+    /// The local hour, 0–23, of the daily panel refresh. Stored only when changed, so the record stays readable by
+    /// firmware from before it.
+    #[serde(skip_serializing_if = "is_default_hour")]
+    pub refresh_hour: u8,
+    /// Draw the status line (battery, ID, revision, update time) over content. Stored only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub status_line: bool,
+    /// The refresh interval before `refresh_hour`, read from older records and then dropped.
+    #[serde(rename = "maintenance_refresh_s", skip_serializing)]
+    pub(crate) legacy_refresh_s: Option<u32>,
     pub maintenance_idle_s: u32,
     /// Development only: keep maintenance Wi-Fi and HTTP running instead of sleeping.
     pub stay_awake: bool,
@@ -50,12 +59,24 @@ impl Default for Settings {
             checkin_usb_s: 60,
             checkin_jitter_s: 120,
             min_redraw_s: 1800,
-            maintenance_refresh_s: 86400,
+            refresh_hour: DEFAULT_REFRESH_HOUR,
+            status_line: true,
+            legacy_refresh_s: None,
             maintenance_idle_s: 900,
             stay_awake: false,
             sounds: true,
         }
     }
+}
+
+const DEFAULT_REFRESH_HOUR: u8 = 3;
+
+fn is_default_hour(hour: &u8) -> bool {
+    *hour == DEFAULT_REFRESH_HOUR
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn bounded(s: &str, max: usize) -> bool {
@@ -86,7 +107,7 @@ impl Settings {
             || !(10..=86400).contains(&self.checkin_usb_s)
             || self.checkin_jitter_s > 3600
             || self.min_redraw_s > 7 * 86400
-            || !(3600..=7 * 86400).contains(&self.maintenance_refresh_s)
+            || self.refresh_hour > 23
             || !(60..=86400).contains(&self.maintenance_idle_s)
         {
             return Err(Error::Settings);
@@ -98,6 +119,9 @@ impl Settings {
         let mut v = serde_json::to_value(self)?;
         if let Some(obj) = v.as_object_mut() {
             obj.remove("admin_token");
+            // The record leaves defaults out; the page needs every value.
+            obj.insert("refresh_hour".into(), self.refresh_hour.into());
+            obj.insert("status_line".into(), self.status_line.into());
         }
         if let Some(profiles) = v["profiles"].as_array_mut() {
             for p in profiles {
@@ -128,10 +152,11 @@ impl Settings {
         Ok(result)
     }
 
-    /// Check-in interval for the configured power profile.
-    pub fn checkin_s(&self) -> u32 {
+    /// Check-in interval for the configured power profile; Auto follows the charger's report of external power.
+    pub fn checkin_s(&self, external: bool) -> u32 {
         match self.power_mode {
             PowerMode::Usb => self.checkin_usb_s,
+            PowerMode::Auto if external => self.checkin_usb_s,
             PowerMode::Auto | PowerMode::Battery => self.checkin_battery_s,
         }
     }

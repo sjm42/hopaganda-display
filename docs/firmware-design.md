@@ -40,7 +40,8 @@ translation and screens. `src/device/` holds the ESP-IDF adapters.
 - **Applied state** changes only after a BUSY-confirmed refresh of exactly the stored fingerprint. A timeout or
   missing BUSY is reported as an error, not as completion.
 - **Wake** uses ESP-IDF reset and wake causes. Deep sleep keeps the last refresh time in RTC memory. A power-up or
-  reset redraws once. Timer wakes redraw only when the maintenance refresh is due, counting failed attempts. Three
+  reset redraws once. Timer wakes redraw only for the daily refresh: once the local hour `refresh_hour` has passed
+  since the last refresh, counting failed attempts, or a day after it while the clock is unset. Three
   consecutive abnormal resets stop recovery redraws until a normal cycle completes. `min_redraw_s` takes effect with relay delivery, since 1.0.
 - **Wi-Fi** runs only during maintenance, with no NVS-persisted driver state.
 - **Time** comes from SNTP while maintenance Wi-Fi is joined, otherwise from the bound relay's `Welcome` on each

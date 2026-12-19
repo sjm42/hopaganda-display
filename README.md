@@ -15,7 +15,8 @@ BLE. The monochrome E1001 is a future target.
 |---|---|
 | 0.1.0 | Panel driver, durable two-slot frame store, wake policy and gestures, local screens, maintenance Wi-Fi, web UI, HTTP frame upload, OTA |
 | 1.0.0 | Relay pairing and BLE frame delivery, time from the relay or NTP, signal reports, maintenance check-ins, firmware updates through the relay |
-| Later | Battery measurement, signed firmware packages |
+| Next | Battery reading, a status line over content, the daily refresh at a local hour, QR codes on the maintenance screen |
+| Later | Signed firmware packages |
 
 - [Build, flash, use and hardware checks](docs/bring-up.md)
 - [Hardware and test plan](docs/hardware-e1002.md)

@@ -8,6 +8,8 @@
 | Panel control | Candidate CS GPIO10, DC GPIO11, reset GPIO12, BUSY GPIO13 active low. Verify pin definitions, rail sequencing, BUSY polarity and colour LUT against the actual E1002 revision before driving. |
 | User buttons | Active low. Green/right GPIO3, middle GPIO4, left GPIO5. |
 | Feedback | Inverted LED on GPIO6 and buzzer on GPIO45 |
+| Battery | GPIO21 high switches a ½ divider onto GPIO1 (ADC1 channel 0), read at 12 dB, per Seeed's cookbook. The charge curve is Seeed's from its ESPHome guide. |
+| Charger | SY6974B (BQ25601 register map) at I²C 0x6b on SDA GPIO39, SCL GPIO40, read-only: REG08 VBUS_STAT, CHRG_STAT and PG_STAT, REG0A VBUS_GD. From the [FrameOS](https://github.com/FrameOS/frameos/pull/617) bench notes and Seeed's V1.2 schematic as they cite it; Seeed's guide does not document it. Awaiting a reading on our unit. |
 | I²C | SDA GPIO19, SCL GPIO20. Do not copy the relay's USB pin assumptions. |
 | Serial | USB-C enumerates as a CH340 bridge (`1a86:7523`, no serial number) to UART0, RX GPIO44 and TX GPIO43. The console runs at 115200. Native USB-Serial/JTAG is not on the connector. |
 
@@ -18,7 +20,7 @@ Use [Seeed's peripheral cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_
 1. On a designated board confirm factory operation, USB device, chip and flash size. Before replacement, preserve a private full backup of at least one sign. Only for a confirmed 32 MiB unit use `espflash read-flash --port "$ESPFLASH_PORT" --chip esp32s3 0x0 0x2000000 factory.bin` outside the repositories. Verify size and duplicate read. Vendor demo firmware is not a substitute for a device snapshot.
 2. Validate buttons, timing, power detection and sleep/wake before measuring current. Record internal heap and PSRAM. Avoid unnecessary disassembly.
 3. Verify a six-colour fixture, physical corner labels, orientation, full refresh completion and panel shutdown. Measure BUSY rather than sleeping a hard-coded duration. Vendor figures vary between [15–20 seconds](https://wiki.seeedstudio.com/reterminal_e10xx_main_page/) and [25–30 seconds](https://www.seeedstudio.com/reTerminal-E1002-p-6533.html).
-4. Exercise a stored zlib fixture, corrupt data, cold recovery and an interrupted transfer. Then pair with a real relay and compare all rotations with Linux previews. Test QR scans at intended viewing distance.
+4. Exercise a stored zlib fixture, corrupt data, cold recovery and an interrupted transfer. Then pair with a real relay and compare the panel with Linux previews. Test QR scans at intended viewing distance.
 5. Rollback-capable application storage and a separate frame area are reserved in `partitions.csv` (two 6 MiB slots, 512 KiB NVS, two 512 KiB frame slots). Revisit after measuring the image and the worst-case compressed frame. 0.1 checks are listed in [bring-up](bring-up.md#hardware-checks).
 
 ## Observed on hardware
