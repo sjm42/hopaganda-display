@@ -19,7 +19,8 @@ settings page across reboots. The green button still checks in as usual.
 |---|---|
 | 0.1.0 | Panel driver, durable two-slot frame store, wake policy and gestures, local screens, maintenance Wi-Fi, web UI, HTTP frame upload, OTA |
 | 1.0.0 | Relay pairing and BLE frame delivery, time from the relay or NTP, signal reports, maintenance check-ins, firmware updates through the relay |
-| 1.1.0 checkout | Battery and charger state, status line, daily refresh, maintenance QR and settings inherited from a matching relay. See the [changelog](CHANGELOG.md). |
+| 1.1.0 | Battery and charger state, status line, daily refresh, maintenance QR and settings inherited from a matching relay |
+| 1.2.0 checkout | Settings locked by a managed relay, dotted and underscored hostnames. See the [changelog](CHANGELOG.md). |
 | Later | Signed firmware packages |
 
 - [Build, flash, use and hardware checks](docs/bring-up.md)

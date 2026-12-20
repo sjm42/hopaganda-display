@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-21)
 
 - Advertise BLE managed settings support. A managed greeting clears every local setting, locks the maintenance
   settings page and API across reboots, and reports an empty local mask. An accepted greeting without the flag

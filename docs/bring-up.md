@@ -12,6 +12,9 @@ The build needs the espup `esp` toolchain, `ldproxy`, `espflash` 4.x, and siblin
 `.embuild/` on first use. `cargo build --release` builds the size-optimized image, which needs about 1.8 MB of a
 6 MiB application slot.
 
+libc 0.2.192 drops `flock` for ESP-IDF, which `esp-idf-sys` needs, so the lockfile keeps libc 0.2.191. After
+`cargo update`, run `cargo update -p libc --precise 0.2.191` until a later libc or `esp-idf-sys` fixes it.
+
 Host tests cover the frame store, API, wake policy, panel colour translation and local screens:
 
 ```sh
