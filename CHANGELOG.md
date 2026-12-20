@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Accept dotted and underscored hostnames from BLE and local settings, including the full 31-byte limit on DHCP.
+
 ## 1.1.2 (2026-12-19)
 
 - Settings from the relay: Wi-Fi networks, admin token, power mode, check-in intervals and jitter, redraw, refresh

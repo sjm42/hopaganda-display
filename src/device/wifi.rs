@@ -11,7 +11,10 @@ use esp_idf_svc::{
     sntp::{EspSntp, SntpConf},
     wifi::{AccessPointConfiguration, AuthMethod, ClientConfiguration, Configuration, EspWifi, WifiDriver},
 };
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    ffi::CString,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 const AP_PASSWORD_LEN: usize = 8;
 const JOIN_TIMEOUT_S: u64 = 20;
@@ -34,14 +37,20 @@ pub(super) fn start(modem: Modem<'static>, d: Arc<Device>) -> anyhow::Result<thr
     if host.is_empty() {
         host = format!("hg-display-{}", &d.id[6..]);
     }
+    anyhow::ensure!(
+        hopaganda_proto::settings::valid_hostname(&host),
+        "invalid DHCP hostname"
+    );
     let station = EspNetif::new_with_conf(&NetifConfiguration {
         ip_configuration: Some(ipv4::Configuration::Client(ipv4::ClientConfiguration::DHCP(
-            ipv4::DHCPClientSettings {
-                hostname: Some(host.as_str().try_into().map_err(|_| anyhow::anyhow!("hostname"))?),
-            },
+            ipv4::DHCPClientSettings::default(),
         ))),
         ..NetifConfiguration::wifi_default_client()
     })?;
+    // The Rust DHCP settings wrapper limits names to 30 bytes. ESP-IDF accepts all 31 bytes allowed by the protocol.
+    let host = CString::new(host)?;
+    // The station handle is live and ESP-IDF copies the string before returning.
+    sys::esp!(unsafe { sys::esp_netif_set_hostname(station.handle(), host.as_ptr()) })?;
     let mut wifi = EspWifi::wrap_all(driver, station, ap)?;
     // Bring the radio up briefly with no network to join, only for entropy.
     let idle = ClientConfiguration {

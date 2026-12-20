@@ -724,7 +724,7 @@ mod relay_settings {
             }]),
             admin_token: Some(TokenHash::new(RELAY_TOKEN, [7; 16])),
             sounds: Some(false),
-            hostname: Some("lobby-sign".into()),
+            hostname: Some("lobby_sign.example".into()),
             ..DisplaySettings::defaults()
         }
     }
@@ -773,21 +773,23 @@ mod relay_settings {
         d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
         assert!(!d.settings_wanted(&want));
         let s = d.settings();
-        assert_eq!((s.sounds, s.hostname.as_str()), (false, "lobby-sign"));
+        assert_eq!((s.sounds, s.hostname.as_str()), (false, "lobby_sign.example"));
         assert_eq!(s.profiles[0].password, "site-secret");
         assert_eq!(d.settings_state().local, 0);
         assert_eq!(d.settings_state().fingerprint, Some(want.fingerprint));
         assert_eq!(d.settings_source(Field::Sounds), Source::Relay);
         // The relay's name is the record's hostname, shown with the ID on the public status, even after the display
         // sets a hostname of its own.
-        assert_eq!(d.relay_name(), Some("lobby-sign"));
-        assert_eq!(put(&mut d, RELAY_TOKEN, json!({"hostname":"bench"})), 200);
+        assert_eq!(d.relay_name(), Some("lobby_sign.example"));
+        let local = "bench_main.maintenance-longname";
+        assert_eq!(local.len(), hopaganda_proto::settings::MAX_HOSTNAME_BYTES);
+        assert_eq!(put(&mut d, RELAY_TOKEN, json!({"hostname":local})), 200);
         let status: Value = serde_json::from_slice(&call(&mut d, "GET", "status", "", b"", "", false).body).unwrap();
         assert_eq!(
             (status["name"].as_str(), status["device"].as_str()),
-            (Some("lobby-sign"), Some("001122334455"))
+            (Some("lobby_sign.example"), Some("001122334455"))
         );
-        assert_eq!(d.settings().hostname, "bench");
+        assert_eq!(d.settings().hostname, local);
         // Every field without a local value comes from the relay, which sends every field.
         let shown = page(&mut d, RELAY_TOKEN);
         assert_eq!(shown["sources"]["checkin_battery_s"], "relay");
@@ -877,7 +879,9 @@ mod relay_settings {
         // Out of limits.
         for bad in [
             json!({"checkin_usb_s":5}),
-            json!({"hostname":"a.b"}),
+            json!({"hostname":"a..b"}),
+            json!({"hostname":".a"}),
+            json!({"hostname":"a."}),
             json!({"admin_token":"short"}),
         ] {
             assert_eq!(put(&mut d, RELAY_TOKEN, bad.clone()), 422, "{bad}");

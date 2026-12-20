@@ -82,7 +82,11 @@ relay's display defaults at its next check-in, and its name there as hostname; a
 keeps as local only the values that differ from what they would follow, so a value typed to match the relay keeps
 following it. ↺ beside a local setting makes it follow again, **Use relay** makes every setting follow, and
 **Revert** discards unsaved edits. The Wi-Fi list is one setting: changing any network makes the whole list local.
-Wi-Fi and hostname changes apply at the next maintenance session. A paired sign in maintenance on station Wi-Fi
+Wi-Fi and hostname changes apply at the next maintenance session. The BLE record, local settings API and DHCP
+hostname use the shared rule. Names can use up to 31 ASCII letters, digits, hyphens, underscores and interior
+single dots. An empty name uses the device default. ESP-IDF 6.1.1 passes dots and underscores through to DHCP.
+A dot makes the name a domain name. Underscores are outside DNS hostname syntax, and some DHCP servers may
+ignore or reject such names. A paired sign in maintenance on station Wi-Fi
 tells its relay its address, and the relay's display list links to this page until the sign leaves. **Enter
 maintenance** on the relay sends a sign into maintenance after its next check-in: press green on it to check in at
 once, and it shows the access screen. The overview shows the sign's name on the relay, if it has one, then its ID. Removal from the relay keeps the relay's values,
