@@ -40,6 +40,7 @@ pub enum Error {
     Malformed,
     TooLarge,
     Settings,
+    SettingsManaged,
     Storage,
     Integrity,
     Version,
@@ -109,6 +110,9 @@ struct Snapshot {
     /// reachable on the same Wi-Fi with the same admin token; another relay's record replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay_settings: Option<settings::RelaySettings>,
+    /// The last accepted greeting locked local settings. Unmanaged records retain the old format.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    settings_managed: bool,
 }
 
 #[derive(Serialize)]
@@ -184,6 +188,7 @@ impl<S: Store, F: Slots> Display<S, F> {
             applied: None,
             relay: None,
             relay_settings: None,
+            settings_managed: false,
         };
         let mut display = Self {
             store,
@@ -272,6 +277,9 @@ impl<S: Store, F: Slots> Display<S, F> {
             return Err(Error::Version);
         }
         state.settings.validate()?;
+        if state.settings_managed && (state.relay.is_none() || state.settings != settings::Local::default()) {
+            return Err(Error::Settings);
+        }
         if state
             .relay_settings
             .as_ref()

@@ -229,7 +229,7 @@ fn settings_records_stay_compatible_both_ways() {
     // Only local values are written, so firmware from before these fields reads defaults for the rest.
     assert_eq!(written, serde_json::json!({"sounds": false}));
     // The settings page always gets every value, defaults included, and where each comes from.
-    let page = settings::page(&old, None);
+    let page = settings::page(&old, None, false);
     assert_eq!(
         (page["refresh_hour"].as_u64(), page["status_line"].as_bool()),
         (Some(3), Some(true))
@@ -514,16 +514,16 @@ mod relay_link {
         let (memory, flash, mut d) = fresh();
         // A check-in answer cannot bind an unpaired display.
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Known), PEER, false, 1),
+            d.link_answer(&answer(RELAY, Status::Known), PEER, false, 1, true),
             Ok(Outcome::Unexpected)
         );
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, false, 1),
+            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, false, 1, true),
             Ok(Outcome::Unexpected)
         );
         assert!(d.binding().is_none());
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 2),
+            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 2, true),
             Ok(Outcome::Enrolled)
         );
         let rebooted = boot(&memory, &flash);
@@ -543,36 +543,37 @@ mod relay_link {
     #[test]
     fn only_the_bound_relay_can_remove_the_display() {
         let (_, _, mut d) = fresh();
-        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1).unwrap();
+        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1, true)
+            .unwrap();
         // A second enrollment answer does not rebind.
         let other = DeviceId([9; 6]);
         assert_eq!(
-            d.link_answer(&answer(other, Status::Enrolled), PEER, true, 2),
+            d.link_answer(&answer(other, Status::Enrolled), PEER, true, 2, true),
             Ok(Outcome::Unexpected)
         );
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Known), PEER, false, 3),
+            d.link_answer(&answer(RELAY, Status::Known), PEER, false, 3, true),
             Ok(Outcome::Known)
         );
         // Another relay ID, or the right ID from another address, changes nothing.
         assert_eq!(
-            d.link_answer(&answer(other, Status::Removed), PEER, false, 4),
+            d.link_answer(&answer(other, Status::Removed), PEER, false, 4, true),
             Ok(Outcome::Unexpected)
         );
         let elsewhere = ([2, 0, 0, 0, 0, 1], true);
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Removed), elsewhere, false, 4),
+            d.link_answer(&answer(RELAY, Status::Removed), elsewhere, false, 4, true),
             Ok(Outcome::Unexpected)
         );
         let unknown = link::encode_response(&LinkResponse::Rejected(Reject::Unknown)).unwrap();
         assert_eq!(
-            d.link_answer(&unknown, PEER, false, 5),
+            d.link_answer(&unknown, PEER, false, 5, true),
             Ok(Outcome::Rejected(Reject::Unknown))
         );
-        assert_eq!(d.link_answer(b"\x01\x07", PEER, false, 5), Err(Error::Malformed));
+        assert_eq!(d.link_answer(b"\x01\x07", PEER, false, 5, true), Err(Error::Malformed));
         assert!(d.binding().is_some());
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Removed), PEER, false, 6),
+            d.link_answer(&answer(RELAY, Status::Removed), PEER, false, 6, true),
             Ok(Outcome::Removed)
         );
         assert!(d.binding().is_none());
@@ -583,7 +584,7 @@ mod relay_link {
         let (memory, _, mut d) = fresh();
         memory.borrow_mut().fail = true;
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1),
+            d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1, true),
             Err(Error::Storage)
         );
         assert!(d.binding().is_none());
@@ -680,7 +681,8 @@ mod relay_link {
     fn check_in_from_the_web_page_needs_a_relay() {
         let (_, _, mut d) = fresh();
         assert_eq!(call(&mut d, "POST", "checkin", "", b"", "", true).status, 404);
-        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1).unwrap();
+        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1, true)
+            .unwrap();
         let r = call(&mut d, "POST", "checkin", "", b"", "", true);
         assert_eq!((r.status, r.action), (202, Action::CheckIn));
         assert_eq!(call(&mut d, "POST", "checkin", "", b"", "", false).status, 401);
@@ -689,14 +691,15 @@ mod relay_link {
     #[test]
     fn removal_drops_the_relay_content() {
         let (memory, flash, mut d) = fresh();
-        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1).unwrap();
+        d.link_answer(&answer(RELAY, Status::Enrolled), PEER, true, 1, true)
+            .unwrap();
         let (bytes, offer) = offer_for(5, 3);
         let mut transfer = Transfer::new(offer).unwrap();
         transfer.push(0, &bytes).unwrap();
         let (_, state) = d.deliver(transfer, 1).unwrap();
         d.applied(state.fingerprint, Reason::Delivery).unwrap();
         assert_eq!(
-            d.link_answer(&answer(RELAY, Status::Removed), PEER, false, 2),
+            d.link_answer(&answer(RELAY, Status::Removed), PEER, false, 2, true),
             Ok(Outcome::Removed)
         );
         let rebooted = boot(&memory, &flash);
@@ -741,6 +744,26 @@ mod relay_settings {
         call(d, "PUT", "settings", "", body.to_string().as_bytes(), token, true).status
     }
 
+    fn welcome(status: Status, settings: Option<link::SettingsOffer>) -> Vec<u8> {
+        link::encode_response(&LinkResponse::Welcome {
+            relay: RELAY,
+            status,
+            utc_ms: None,
+            utc_offset_min: None,
+            settings,
+        })
+        .unwrap()
+    }
+
+    fn offer(d: &Test, managed: bool, reset_local: bool) -> link::SettingsOffer {
+        link::SettingsOffer {
+            fingerprint: d.settings_state().fingerprint.unwrap_or([1; 32]),
+            reset_local,
+            maintenance: false,
+            managed,
+        }
+    }
+
     fn joined() -> (Rc<RefCell<Memory>>, Rc<RefCell<Flash>>, Test) {
         let (memory, flash, mut d) = fresh();
         let welcome = link::encode_response(&LinkResponse::Welcome {
@@ -752,10 +775,11 @@ mod relay_settings {
                 fingerprint: [1; 32],
                 reset_local: false,
                 maintenance: false,
+                managed: false,
             }),
         })
         .unwrap();
-        assert_eq!(d.link_answer(&welcome, PEER, true, 1), Ok(Outcome::Enrolled));
+        assert_eq!(d.link_answer(&welcome, PEER, true, 1, true), Ok(Outcome::Enrolled));
         (memory, flash, d)
     }
 
@@ -768,6 +792,7 @@ mod relay_settings {
             fingerprint: hopaganda_proto::settings::fingerprint(&relay_record().encode().unwrap()),
             reset_local: false,
             maintenance: false,
+            managed: false,
         };
         assert!(d.settings_wanted(&want));
         d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
@@ -840,7 +865,7 @@ mod relay_settings {
             settings: None,
         })
         .unwrap();
-        d.link_answer(&welcome, PEER, true, 1).unwrap();
+        d.link_answer(&welcome, PEER, true, 1, true).unwrap();
         d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
         // Equal values became inherited; the different ones stay local, and the local token still rules.
         let local = d.settings_state().local;
@@ -902,15 +927,99 @@ mod relay_settings {
             Err(Error::Malformed)
         );
         assert_eq!(d.settings_state(), held);
-        d.drop_local_settings(4).unwrap();
+        let reset = welcome(Status::Known, Some(offer(&d, false, true)));
+        assert_eq!(d.link_answer(&reset, PEER, false, 4, true), Ok(Outcome::Known));
         assert_eq!(d.settings_state().local, 0);
         assert!(!d.settings().sounds);
+    }
+
+    #[test]
+    fn managed_check_in_drops_every_override_and_locks_across_reboots() {
+        let (memory, flash, mut d) = joined();
+        d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
+        assert_eq!(
+            put(
+                &mut d,
+                RELAY_TOKEN,
+                json!({"hostname":"fictional-local","sounds":true,"admin_token":ADMIN}),
+            ),
+            200
+        );
+        assert_eq!(
+            d.settings_state().local,
+            Field::Hostname.bit() | Field::Sounds.bit() | Field::AdminToken.bit()
+        );
+        let managed = welcome(Status::Known, Some(offer(&d, true, false)));
+        assert_eq!(d.link_answer(&managed, PEER, false, 3, true), Ok(Outcome::Known));
+        assert!(d.settings().admin_token.is_some_and(|t| t.verify(RELAY_TOKEN)));
+        assert_eq!(d.settings().hostname, "lobby_sign.example");
+        assert!(!d.settings().sounds);
+        assert!(d.state.settings == settings::Local::default());
+        drop(d);
+
+        let mut d = boot(&memory, &flash);
+        assert_eq!(page(&mut d, RELAY_TOKEN)["managed"], true);
+        assert_eq!(put(&mut d, RELAY_TOKEN, json!({"sounds":true})), 409);
+        let inherit = call(&mut d, "POST", "settings/inherit", "", b"", RELAY_TOKEN, false);
+        assert_eq!(inherit.status, 409);
+        assert_eq!(inherit.action, Action::None);
+        assert!(String::from_utf8_lossy(&inherit.body).contains("relay's administrator"));
+        let hello = d.hello(link::Start::Button, None).unwrap();
+        let Ok(link::Request::Hello(hello)) = link::decode_request(&hello) else {
+            panic!("not a Hello")
+        };
+        assert_eq!(hello.start, link::Start::Button);
+        assert!(hello.features.has(link::Features::SETTINGS));
+        assert!(hello.features.has(link::Features::MANAGED));
+        assert_eq!(hello.settings.unwrap().local, 0);
+
+        let writes = memory.borrow().writes;
+        assert_eq!(d.link_answer(&managed, PEER, false, 4, true), Ok(Outcome::Known));
+        assert_eq!(memory.borrow().writes, writes);
+        let standalone = welcome(Status::Known, None);
+        let wrong_peer = ([0; 6], false);
+        assert_eq!(
+            d.link_answer(&standalone, wrong_peer, false, 5, true),
+            Ok(Outcome::Unexpected)
+        );
+        assert_eq!(d.link_answer(b"", PEER, false, 6, true), Err(Error::Malformed));
+        assert_eq!(page(&mut d, RELAY_TOKEN)["managed"], true);
+        assert_eq!(d.link_answer(&standalone, PEER, false, 7, true), Ok(Outcome::Known));
+        let mut rebooted = boot(&memory, &flash);
+        assert_eq!(page(&mut rebooted, RELAY_TOKEN)["managed"], false);
+        assert_eq!(rebooted.settings_state().local, 0);
+        assert_eq!(put(&mut rebooted, RELAY_TOKEN, json!({"sounds":true})), 200);
+        assert!(rebooted.settings().sounds);
+        assert_eq!(rebooted.settings_state().local, Field::Sounds.bit());
+    }
+
+    #[test]
+    fn managed_policy_commits_atomically_and_waits_for_firmware_confirmation() {
+        let (memory, flash, mut d) = joined();
+        assert_eq!(put(&mut d, "", json!({"hostname":"fictional-local"})), 200);
+        let managed = welcome(Status::Known, Some(offer(&d, true, false)));
+        let mask = d.settings_state().local;
+        assert_eq!(d.link_answer(&managed, PEER, false, 2, false), Ok(Outcome::Known));
+        assert_eq!(d.settings_state().local, mask);
+        assert_eq!(page(&mut d, "")["managed"], false);
+        memory.borrow_mut().fail = true;
+        assert_eq!(d.link_answer(&managed, PEER, false, 3, true), Err(Error::Storage));
+        assert_eq!(d.settings_state().local, mask);
+        assert_eq!(boot(&memory, &flash).settings_state().local, mask);
+        memory.borrow_mut().fail = false;
+        assert_eq!(d.link_answer(&managed, PEER, false, 4, true), Ok(Outcome::Known));
+        assert_eq!(d.settings_state().local, 0);
+        let standalone = welcome(Status::Known, Some(offer(&d, false, false)));
+        assert_eq!(d.link_answer(&standalone, PEER, false, 5, true), Ok(Outcome::Known));
+        assert_eq!(page(&mut d, "")["managed"], false);
     }
 
     #[test]
     fn removal_keeps_the_relay_settings() {
         let (memory, flash, mut d) = joined();
         d.take_relay_settings(&settings_answer(&relay_record()), 2).unwrap();
+        let managed = welcome(Status::Known, Some(offer(&d, true, false)));
+        assert_eq!(d.link_answer(&managed, PEER, false, 3, true), Ok(Outcome::Known));
         let removed = link::encode_response(&LinkResponse::Welcome {
             relay: RELAY,
             status: Status::Removed,
@@ -919,9 +1028,10 @@ mod relay_settings {
             settings: None,
         })
         .unwrap();
-        assert_eq!(d.link_answer(&removed, PEER, false, 3), Ok(Outcome::Removed));
-        let rebooted = boot(&memory, &flash);
+        assert_eq!(d.link_answer(&removed, PEER, false, 4, true), Ok(Outcome::Removed));
+        let mut rebooted = boot(&memory, &flash);
         assert!(rebooted.binding().is_none());
+        assert_eq!(page(&mut rebooted, RELAY_TOKEN)["managed"], false);
         // Still on the site's Wi-Fi, behind the same token: it stays reachable for whoever removed it.
         assert_eq!(rebooted.settings().profiles[0].ssid, "Site");
         assert!(rebooted.settings().admin_token.is_some_and(|t| t.verify(RELAY_TOKEN)));

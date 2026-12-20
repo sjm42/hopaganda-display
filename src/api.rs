@@ -56,7 +56,7 @@ impl Error {
             Self::Unauthorized => 401,
             Self::Forbidden => 403,
             Self::NotFound => 404,
-            Self::Integrity | Self::Version => 409,
+            Self::Integrity | Self::Version | Self::SettingsManaged => 409,
             Self::TooLarge => 413,
             Self::Settings | Self::Unsupported | Self::Frame => 422,
             Self::Storage => 500,
@@ -112,9 +112,14 @@ impl<S: Store, F: Slots> Display<S, F> {
             if e == Error::Storage {
                 self.event(uptime, "Storage error");
             }
+            let message = if e == Error::SettingsManaged {
+                "The relay's administrator manages this display's settings.".to_string()
+            } else {
+                format!("{e:?}")
+            };
             Response {
                 status: e.status(),
-                body: json!({"ok":false,"error":format!("{e:?}")}).to_string().into_bytes(),
+                body: json!({"ok":false,"error":message}).to_string().into_bytes(),
                 action: Action::None,
             }
         })
@@ -150,7 +155,8 @@ impl<S: Store, F: Slots> Display<S, F> {
             "applied":self.state.applied.as_ref().map(|a| json!({"revision":a.revision,"reason":a.reason,
                 "fingerprint":hex(&a.fingerprint)})),
             "relay":self.state.relay.as_ref().map(|b| json!({"id":b.relay,"address":b.address_text()})),
-            "admin_required":s.admin_token.is_some(), "admin":admin, "setup_ap":r.setup_ap, "system":r.metrics
+            "admin_required":s.admin_token.is_some(), "admin":admin, "setup_ap":r.setup_ap,
+            "settings_managed":self.state.settings_managed, "system":r.metrics
         })
     }
 
@@ -169,12 +175,19 @@ impl<S: Store, F: Slots> Display<S, F> {
                 Error::Forbidden
             });
         }
+        if self.state.settings_managed && matches!(route, ("PUT", "settings") | ("POST", "settings/inherit")) {
+            return Err(Error::SettingsManaged);
+        }
         let mut action = Action::None;
         let mut status = 200;
         let value = match route {
             ("GET", "status") => self.status_value(&r, admin),
             ("GET", "events") => json!(self.events),
-            ("GET", "settings") => crate::settings::page(&self.state.settings, self.state.relay_settings.as_ref()),
+            ("GET", "settings") => crate::settings::page(
+                &self.state.settings,
+                self.state.relay_settings.as_ref(),
+                self.state.settings_managed,
+            ),
             ("PUT", "settings") => {
                 let relay = self.state.relay_settings.as_ref();
                 let updated = crate::settings::patch(&self.state.settings, relay, r.body, || self.store.salt())?;

@@ -856,7 +856,14 @@ impl Controller {
                 return None;
             }
         };
-        let outcome = d.with(|d| d.link_answer(&answer, link.peer, false, seconds()));
+        let accept_settings = !d.status.pending.load(Relaxed);
+        let (before, outcome) = d.with(|d| {
+            let before = d.settings_state();
+            (
+                before,
+                d.link_answer(&answer, link.peer, false, seconds(), accept_settings),
+            )
+        });
         println!("Check-in: {outcome:?} after {} ms{}", millis() - began, signal_text());
         let misses = RTC_LINK_MISSES.swap(0, Relaxed);
         if misses > 0 {
@@ -872,7 +879,7 @@ impl Controller {
             adopt_relay_time(&answer);
             self.remember_utc_offset(&answer);
             // Before content and firmware: a new image starts with the relay's settings already in place.
-            self.take_settings(&mut link, &answer);
+            self.take_settings(&mut link, &answer, before);
         }
         remember_link(match outcome {
             link::Outcome::Known | link::Outcome::Enrolled => 1,
@@ -908,10 +915,9 @@ impl Controller {
         Some(outcome)
     }
 
-    /// Follow the settings a relay's `Welcome` names: drop local values when it asks, and fetch its record when it
-    /// differs from the one held. Sounds change at once; Wi-Fi and the hostname at the next maintenance start; the
-    /// rest at the next decision that reads them.
-    fn take_settings(&mut self, link: &mut ble::Link, answer: &[u8]) {
+    /// Fetch the relay's settings if different and report any change, including local values dropped by the greeting.
+    /// Sounds change at once, Wi-Fi and hostname at the next maintenance start, and other settings when next used.
+    fn take_settings(&mut self, link: &mut ble::Link, answer: &[u8], before: hopaganda_proto::link::SettingsState) {
         use hopaganda_proto::link::{Request as Ask, encode_request};
         let Some(offer) = link::settings_offer(answer) else {
             return;
@@ -927,10 +933,6 @@ impl Controller {
             println!("Settings: relay settings wait until this image is confirmed");
             return;
         }
-        if offer.reset_local && d.with(|d| d.drop_local_settings(seconds())).is_err() {
-            eprintln!("Settings: cannot drop local values");
-        }
-        let before = d.with(|d| d.settings_state());
         if d.with(|d| d.settings_wanted(&offer)) {
             let fetched = encode_request(&Ask::Settings)
                 .ok()
@@ -947,7 +949,7 @@ impl Controller {
             let start = self.link_start();
             let greeting = d.with(|d| d.hello(start, link.rssi())).ok();
             if let Some(answer) = greeting.and_then(|hello| link.request(&hello).ok()) {
-                let outcome = d.with(|d| d.link_answer(&answer, link.peer, false, seconds()));
+                let outcome = d.with(|d| d.link_answer(&answer, link.peer, false, seconds(), true));
                 if outcome != Ok(link::Outcome::Known) {
                     println!("Settings: report answered {outcome:?}");
                 }
@@ -1024,7 +1026,7 @@ impl Controller {
                 .with(|d| d.hello(start, link.rssi()))
                 .map_err(|e| anyhow::anyhow!("{e:?}"))?;
             let answer = link.request(&hello).map_err(|f| anyhow::anyhow!("{}", f.text()))?;
-            match d.with(|d| d.link_answer(&answer, link.peer, false, seconds())) {
+            match d.with(|d| d.link_answer(&answer, link.peer, false, seconds(), true)) {
                 Ok(link::Outcome::Known) => Ok(link),
                 outcome => anyhow::bail!("relay answered {outcome:?}"),
             }
@@ -1065,6 +1067,8 @@ impl Controller {
             self.device.status.pending.store(false, Relaxed);
             println!("Firmware image confirmed after a relay check-in");
             self.device.with(|d| d.event(seconds(), "Firmware update confirmed"));
+            // Ask again with settings writes enabled, so this wake can adopt the managed policy.
+            self.check_in();
             return;
         }
         eprintln!("Firmware image unhealthy: rolling back");
@@ -1207,23 +1211,33 @@ impl Controller {
                 Ok((link, answer))
             });
             match attempt {
-                Ok((mut link, answer)) => match d.with(|d| d.link_answer(&answer, link.peer, true, seconds())) {
-                    Ok(link::Outcome::Enrolled) => {
-                        enrolled = true;
-                        adopt_relay_time(&answer);
-                        self.remember_utc_offset(&answer);
-                        self.take_settings(&mut link, &answer);
-                        // Take the relay's content on the same link, so the panel goes straight to it.
-                        delivered = self.sync(&mut link);
-                        break 'enroll;
+                Ok((mut link, answer)) => {
+                    let accept_settings = !d.status.pending.load(Relaxed);
+                    let (before, outcome) = d.with(|d| {
+                        let before = d.settings_state();
+                        (
+                            before,
+                            d.link_answer(&answer, link.peer, true, seconds(), accept_settings),
+                        )
+                    });
+                    match outcome {
+                        Ok(link::Outcome::Enrolled) => {
+                            enrolled = true;
+                            adopt_relay_time(&answer);
+                            self.remember_utc_offset(&answer);
+                            self.take_settings(&mut link, &answer, before);
+                            // Take the relay's content on the same link, so the panel goes straight to it.
+                            delivered = self.sync(&mut link);
+                            break 'enroll;
+                        }
+                        outcome => {
+                            // Paired but not accepted: drop the half-made bond and keep looking.
+                            println!("Enrollment answer: {outcome:?}");
+                            ble::forget(ble);
+                            failures += 1;
+                        }
                     }
-                    outcome => {
-                        // Paired but not accepted: drop the half-made bond and keep looking.
-                        println!("Enrollment answer: {outcome:?}");
-                        ble::forget(ble);
-                        failures += 1;
-                    }
-                },
+                }
                 Err(failure) => {
                     println!("Enrollment: {}", failure.text());
                     if failure == ble::Failure::Security {

@@ -158,7 +158,8 @@ impl<S: Store, F: Slots> Display<S, F> {
                     | Features::BUZZER
                     | Features::LED
                     | Features::LOCAL_TIME
-                    | Features::SETTINGS,
+                    | Features::SETTINGS
+                    | Features::MANAGED,
             ),
             start,
             battery_mv: self.battery_mv,
@@ -189,18 +190,6 @@ impl<S: Store, F: Slots> Display<S, F> {
             .is_none_or(|r| r.fingerprint != offer.fingerprint)
     }
 
-    /// The relay asked: drop every local value and inherit all fields.
-    pub fn drop_local_settings(&mut self, uptime: u64) -> Result<()> {
-        if self.state.settings == settings::Local::default() {
-            return Ok(());
-        }
-        let mut next = self.state.clone();
-        next.settings = settings::Local::default();
-        self.commit(next)?;
-        self.event(uptime, "Local settings dropped at the relay's request");
-        Ok(())
-    }
-
     /// Take the relay's answer to `Settings`. Local values equal to the new ones become inherited. A record that does
     /// not decode or holds a value out of limits is refused whole, and the one held stays.
     pub fn take_relay_settings(&mut self, answer: &[u8], uptime: u64) -> Result<()> {
@@ -228,13 +217,15 @@ impl<S: Store, F: Slots> Display<S, F> {
     }
 
     /// Apply a relay answer. `peer` is the relay's identity address on this link; `enrolling` says whether the display
-    /// paired in an enrollment on this link rather than restoring encryption from its bond.
+    /// paired in an enrollment on this link rather than restoring encryption from its bond. An image on trial
+    /// defers settings changes until it is confirmed, keeping the record readable by the rollback image.
     pub fn link_answer(
         &mut self,
         answer: &[u8],
         peer: ([u8; 6], bool),
         enrolling: bool,
         uptime: u64,
+        accept_settings: bool,
     ) -> Result<Outcome> {
         let answer = link::decode_response(answer).map_err(|_| Error::Malformed)?;
         let bound = self.state.relay.clone();
@@ -242,6 +233,7 @@ impl<S: Store, F: Slots> Display<S, F> {
             LinkResponse::Welcome {
                 relay,
                 status: link::Status::Enrolled,
+                settings,
                 ..
             } if enrolling && bound.is_none() => {
                 let mut next = self.state.clone();
@@ -250,11 +242,19 @@ impl<S: Store, F: Slots> Display<S, F> {
                     address: peer.0,
                     random: peer.1,
                 });
+                if accept_settings {
+                    apply_settings_policy(&mut next, settings);
+                }
                 self.commit(next)?;
                 self.event(uptime, "Enrolled with relay");
                 Outcome::Enrolled
             }
-            LinkResponse::Welcome { relay, status, .. } if !enrolling => {
+            LinkResponse::Welcome {
+                relay,
+                status,
+                settings,
+                ..
+            } if !enrolling => {
                 if bound
                     .filter(|b| b.relay == relay.to_string() && (b.address, b.random) == peer)
                     .is_none()
@@ -263,11 +263,33 @@ impl<S: Store, F: Slots> Display<S, F> {
                     return Ok(Outcome::Unexpected);
                 }
                 match status {
-                    link::Status::Known => Outcome::Known,
+                    link::Status::Known => {
+                        if accept_settings {
+                            let mut next = self.state.clone();
+                            apply_settings_policy(&mut next, settings);
+                            let event = if next.settings_managed != self.state.settings_managed {
+                                Some(if next.settings_managed {
+                                    "Local settings locked by the relay"
+                                } else {
+                                    "Local settings unlocked"
+                                })
+                            } else if next.settings != self.state.settings {
+                                Some("Local settings dropped at the relay's request")
+                            } else {
+                                None
+                            };
+                            self.commit(next)?;
+                            if let Some(event) = event {
+                                self.event(uptime, event);
+                            }
+                        }
+                        Outcome::Known
+                    }
                     link::Status::Removed => {
                         // The content came from that relay: drop it too, so the panel shows the unpaired screen.
                         let mut next = self.state.clone();
                         next.relay = None;
+                        next.settings_managed = false;
                         next.frame = None;
                         next.applied = None;
                         self.commit(next)?;
@@ -308,9 +330,17 @@ impl<S: Store, F: Slots> Display<S, F> {
         }
         let mut next = self.state.clone();
         next.relay = None;
+        next.settings_managed = false;
         self.commit(next)?;
         self.event(uptime, "Relay binding cleared");
         Ok(())
+    }
+}
+
+fn apply_settings_policy(state: &mut Snapshot, offer: Option<SettingsOffer>) {
+    state.settings_managed = offer.is_some_and(|offer| offer.managed);
+    if state.settings_managed || offer.is_some_and(|offer| offer.reset_local) {
+        state.settings = settings::Local::default();
     }
 }
 

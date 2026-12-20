@@ -103,77 +103,82 @@
 
       <section id="settings" hidden>
         <h1>Display settings</h1>
-        <p>Wi-Fi is used only during maintenance. Leave password fields empty to keep saved passwords.</p>
-        <p id="settings-source">Each setting is either this display's own value (<b>local</b>) or follows
+        <p id="settings-edit-note" hidden>
+          Wi-Fi is used only during maintenance. Leave password fields empty to keep saved passwords.
+        </p>
+        <p id="settings-managed" role="status" hidden>The relay's administrator manages this display's settings.</p>
+        <p id="settings-source" hidden>Each setting is either this display's own value (<b>local</b>) or follows
           the relay, or the firmware default before a relay sends settings. A value equal to the one it would
           follow is not kept as local. ↺ makes one setting follow again.</p>
         <form id="config" autocomplete="off">
-          <div id="networks"></div>
+          <fieldset id="settings-fields" aria-label="Display settings" disabled>
+            <div id="networks"></div>
 
-          <article class="panel">
-            <h2>Power and refresh</h2>
-            <div class="grid">
-              <label>
-                Power mode
-                <select id="power_mode">
-                  <option value="auto">Auto (the charger tells battery from USB)</option>
-                  <option value="battery">Battery</option>
-                  <option value="usb">USB</option>
-                </select>
-              </label>
-              <label>
-                Battery check-in, seconds
-                <input id="checkin_battery_s" type="number" min="10" max="86400">
-              </label>
-              <label>
-                USB check-in, seconds
-                <input id="checkin_usb_s" type="number" min="10" max="86400">
-              </label>
-              <label>
-                Check-in jitter, seconds
-                <input id="checkin_jitter_s" type="number" min="0" max="3600">
-              </label>
-              <label>
-                Minimum redraw interval, seconds
-                <input id="min_redraw_s" type="number" min="0" max="604800">
-              </label>
-              <label>
-                Daily refresh at, hour
-                <input id="refresh_hour" type="number" min="0" max="23">
-                <small>Local time from the relay, 0–23. Redraws the panel once a day to keep the e-paper image fresh.</small>
-              </label>
-              <label>
-                Maintenance idle timeout, seconds
-                <input id="maintenance_idle_s" type="number" min="60" max="86400">
-              </label>
+            <article class="panel">
+              <h2>Power and refresh</h2>
+              <div class="grid">
+                <label>
+                  Power mode
+                  <select id="power_mode">
+                    <option value="auto">Auto (the charger tells battery from USB)</option>
+                    <option value="battery">Battery</option>
+                    <option value="usb">USB</option>
+                  </select>
+                </label>
+                <label>
+                  Battery check-in, seconds
+                  <input id="checkin_battery_s" type="number" min="10" max="86400">
+                </label>
+                <label>
+                  USB check-in, seconds
+                  <input id="checkin_usb_s" type="number" min="10" max="86400">
+                </label>
+                <label>
+                  Check-in jitter, seconds
+                  <input id="checkin_jitter_s" type="number" min="0" max="3600">
+                </label>
+                <label>
+                  Minimum redraw interval, seconds
+                  <input id="min_redraw_s" type="number" min="0" max="604800">
+                </label>
+                <label>
+                  Daily refresh at, hour
+                  <input id="refresh_hour" type="number" min="0" max="23">
+                  <small>Local time from the relay, 0–23. Redraws the panel once a day to keep the e-paper image fresh.</small>
+                </label>
+                <label>
+                  Maintenance idle timeout, seconds
+                  <input id="maintenance_idle_s" type="number" min="60" max="86400">
+                </label>
+              </div>
+              <label><input id="status_line" type="checkbox"> Status line on content: battery, ID, revision and update time</label>
+              <label><input id="sounds" type="checkbox"> Confirmation sounds</label>
+              <label><input id="stay_awake" type="checkbox"> Development: stay in maintenance instead of sleeping</label>
+            </article>
+
+            <article class="panel">
+              <h2>Device</h2>
+              <div class="grid">
+                <label>
+                  Hostname
+                  <input id="hostname" maxlength="31">
+                  <small>ASCII letters, digits, hyphens, underscores and single dots. Leave empty for the default.</small>
+                </label>
+                <label>
+                  New admin token
+                  <input type="password" id="admin_token" minlength="16" maxlength="128">
+                  <small id="admin_token_state">16–128 printable ASCII characters. Keep a copy.</small>
+                </label>
+              </div>
+            </article>
+
+            <div class="row" id="settings-actions">
+              <button class="primary" type="submit">Save settings</button>
+              <button type="button" id="revert">Revert</button>
+              <button type="button" id="inherit-all">Use relay</button>
+              <small>Network and hostname changes apply at the next maintenance session.</small>
             </div>
-            <label><input id="status_line" type="checkbox"> Status line on content: battery, ID, revision and update time</label>
-            <label><input id="sounds" type="checkbox"> Confirmation sounds</label>
-            <label><input id="stay_awake" type="checkbox"> Development: stay in maintenance instead of sleeping</label>
-          </article>
-
-          <article class="panel">
-            <h2>Device</h2>
-            <div class="grid">
-              <label>
-                Hostname
-                <input id="hostname" maxlength="31">
-                <small>ASCII letters, digits, hyphens, underscores and single dots. Leave empty for the default.</small>
-              </label>
-              <label>
-                New admin token
-                <input type="password" id="admin_token" minlength="16" maxlength="128">
-                <small id="admin_token_state">16–128 printable ASCII characters. Keep a copy.</small>
-              </label>
-            </div>
-          </article>
-
-          <div class="row">
-            <button class="primary" type="submit">Save settings</button>
-            <button type="button" id="revert">Revert</button>
-            <button type="button" id="inherit-all">Use relay</button>
-            <small>Network and hostname changes apply at the next maintenance session.</small>
-          </div>
+          </fieldset>
         </form>
       </section>
 

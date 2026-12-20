@@ -78,7 +78,7 @@ throughout.
 ### Settings from the relay
 
 Each setting on the **Settings** tab is marked **local**, **from relay** or **default**. A paired sign takes the
-relay's display defaults at its next check-in, and its name there as hostname; a local value always wins. Saving
+relay's display defaults at its next check-in and its name there as hostname. With a standalone relay, local values win. Saving
 keeps as local only the values that differ from what they would follow, so a value typed to match the relay keeps
 following it. ↺ beside a local setting makes it follow again, **Use relay** makes every setting follow, and
 **Revert** discards unsaved edits. The Wi-Fi list is one setting: changing any network makes the whole list local.
@@ -92,6 +92,13 @@ maintenance** on the relay sends a sign into maintenance after its next check-in
 once, and it shows the access screen. The overview shows the sign's name on the relay, if it has one, then its ID. Removal from the relay keeps the relay's values,
 so the sign stays reachable on the same network with the same admin token. The admin token is stored as a salted
 hash; a record from older firmware keeps its plain token until a new one is set.
+
+With a managed relay, the sign announces BLE features 64 and 128. Each authenticated check-in with managed
+flag 4 drops all local values, including Wi-Fi and any local admin token, and the next `Hello` reports an empty
+local-field mask. The **Settings** tab is read-only and directs you to the relay's administrator. The lock
+survives missed check-ins and reboots. A valid greeting from the paired relay without the flag unlocks the
+page, and new local values can override inherited ones again. Removal also clears the lock and keeps the
+inherited record. Green still makes an ordinary BLE check-in.
 
 The page header shows two badges. The maintenance badge shows the time left before the idle timeout, or a stay-awake,
 update or leaving state. It turns to **Offline** when the sign stops answering. The access badge shows **Admin** only
@@ -153,8 +160,8 @@ All requests need `X-Hopaganda: 1`. Administrative requests also need `Authoriza
 |---|---|
 | `GET /api/v1/status` | Public summary and metrics; `admin` says if the token works |
 | `GET /api/v1/events` | Recent events, uptime-stamped |
-| `GET`, `PUT /api/v1/settings` | Settings in effect without secrets, with `sources` (`local`, `relay` or `default` per field) and `relay_settings`. A `PUT` field set to `null` follows again; others become local unless equal to what they follow. Omitted passwords keep the saved value for that SSID. |
-| `POST /api/v1/settings/inherit` `{"fields":["sounds"]}` | These settings follow the relay or the defaults again; no body for all of them |
+| `GET`, `PUT /api/v1/settings` | Settings in effect without secrets, with `sources` (`local`, `relay` or `default` per field), `relay_settings` and `managed`. A `PUT` field set to `null` follows again. Other values become local unless equal to what they follow. Omitted passwords keep the saved value for that SSID. Managed writes return 409. |
+| `POST /api/v1/settings/inherit` `{"fields":["sounds"]}` | These settings follow the relay or the defaults again. Use an empty body for all fields. Returns 409 while managed. |
 | `GET /api/v1/frame` | Stored frame metadata |
 | `GET /api/v1/frame/data` | The stored zlib stream |
 | `PUT /api/v1/frame?format=3&width=800&height=480[&fingerprint=…][&revision=…]` | Store and show a frame, up to 256 KiB |
@@ -169,7 +176,10 @@ maintenance before that decision.
 
 An image from the relay ([display firmware](https://github.com/sjm42/hopaganda-proto/blob/master/development/display-ota.md))
 instead restarts without a redraw and checks in, up to three times. Reaching the relay with the panel driver up confirms
-it; otherwise it rolls back and the display refuses that package from then on. To try it, run `./make_ota_image`,
+it; otherwise it rolls back and the display refuses that package from then on. A confirmed image checks in again to
+take relay settings and the managed lock. For a deliberate downgrade to firmware without the managed flag, first
+have the relay send an unlocked greeting so the older firmware can read the stored state.
+To try it, run `./make_ota_image`,
 serve `firmware-disp.hgfw` and set its URL on the relay's Displays tab with *Update displays to this firmware*
 ticked. A display takes only a newer version, unless *Force* is ticked too: then it takes any build other than the one
 it runs, so development builds and `rollback` packages need no version bump. The boot line and the relay's visit line

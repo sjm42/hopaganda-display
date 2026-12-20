@@ -23,6 +23,7 @@ let token = loadToken();
 let active = "overview";
 let leaving = false;
 let noticeTimer;
+let settingsManaged;
 
 function loadToken() {
   try {
@@ -168,7 +169,7 @@ function showSources(config) {
     const source = sources[key] ?? "default";
     marker.dataset.state = source;
     marker.textContent = source === "default" && config.relay_settings ? "default" : SOURCE_TEXT[source] ?? source;
-    if (source === "local") {
+    if (source === "local" && !config.managed) {
       const reset = document.createElement("button");
       reset.type = "button";
       reset.textContent = "↺";
@@ -186,6 +187,13 @@ function showSources(config) {
   el("inherit-all").textContent = config.relay_settings ? "Use relay" : "Use defaults";
 }
 
+function showSettingsMode(managed) {
+  settingsManaged = managed;
+  el("settings-fields").disabled = managed;
+  el("settings-managed").hidden = !managed;
+  for (const id of ["settings-edit-note", "settings-source", "settings-actions"]) el(id).hidden = managed;
+}
+
 async function loadConfig() {
   const config = await api("settings");
   el("config").reset();
@@ -196,9 +204,14 @@ async function loadConfig() {
     else field.value = config[key];
   }
   config.profiles.forEach((profile, index) => { el(index + "ssid").value = profile.ssid; });
-  el("admin_token_state").textContent = config.admin_token
-    ? "A token is set. Type a new one to replace it. 16–128 printable ASCII characters."
-    : "None set: anyone on the setup network can change this display. 16–128 printable ASCII characters.";
+  if (config.managed) {
+    el("admin_token_state").textContent = config.admin_token ? "A token is set." : "No token is set.";
+  } else {
+    el("admin_token_state").textContent = config.admin_token
+      ? "A token is set. Type a new one to replace it. 16–128 printable ASCII characters."
+      : "None set: anyone on the setup network can change this display. 16–128 printable ASCII characters.";
+  }
+  showSettingsMode(config.managed);
   showSources(config);
 }
 
@@ -295,6 +308,10 @@ async function refresh() {
     throw error;
   }
   showSession(status);
+  if (active === "settings" && settingsManaged !== status.settings_managed) {
+    if (status.settings_managed) el("settings-fields").disabled = true;
+    await loadConfig();
+  }
   if (active !== "overview") return;
   const system = status.system ?? {};
   // The build is the image's ELF SHA-256; the first eight digits match the boot log and the relay's console.

@@ -11,6 +11,10 @@ stores verified frames durably, sleeps, and redraws offline from flash. A mainte
 page, frame upload and development OTA. Since 1.0 it pairs with a relay by passkey and takes content and time over
 BLE. The monochrome E1001 is a future target.
 
+With a managed relay, BLE check-ins replace local settings overrides with relay policy and lock the local
+settings page across reboots. The green button still checks in as usual.
+[Managed settings](docs/bring-up.md#settings-from-the-relay)
+
 | Stage | What to expect |
 |---|---|
 | 0.1.0 | Panel driver, durable two-slot frame store, wake policy and gestures, local screens, maintenance Wi-Fi, web UI, HTTP frame upload, OTA |

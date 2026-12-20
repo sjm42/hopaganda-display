@@ -277,8 +277,8 @@ pub fn collapse(local: &mut Local, relay: Option<&RelaySettings>) {
 }
 
 /// The settings for the page: values in effect with secrets left out, where each comes from, and whether a relay
-/// record is held.
-pub fn page(local: &Local, relay: Option<&RelaySettings>) -> Value {
+/// record is held and managed.
+pub fn page(local: &Local, relay: Option<&RelaySettings>, managed: bool) -> Value {
     let s = effective(local, relay);
     let sources: Map<String, Value> = Field::ALL
         .into_iter()
@@ -300,6 +300,7 @@ pub fn page(local: &Local, relay: Option<&RelaySettings>) -> Value {
         "sounds": s.sounds,
         "sources": sources,
         "relay_settings": relay.is_some(),
+        "managed": managed,
     })
 }
 

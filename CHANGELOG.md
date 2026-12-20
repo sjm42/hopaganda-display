@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Advertise BLE managed settings support. A managed greeting clears every local setting, locks the maintenance
+  settings page and API across reboots, and reports an empty local mask. An accepted greeting without the flag
+  allows local edits again. Green-button visits still check in normally.
+- Persist the managed lock only after OTA confirmation. Older firmware cannot read a record containing an active
+  lock. For a deliberate downgrade, have the relay clear the lock before installing the older image.
+
 - Accept dotted and underscored hostnames from BLE and local settings, including the full 31-byte limit on DHCP.
 
 ## 1.1.2 (2026-12-19)

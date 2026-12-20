@@ -11,8 +11,9 @@ Three independent decisions govern a wake-up. Is a check-in due? Are the desired
 | Maintenance full refresh | At least daily when sufficiently powered |
 | Development check-in | Around 10 seconds, persistent in development mode |
 
-Every setting here, stay-awake included, can come from the relay as one of the display defaults; a value set on the
-display itself wins (see the [link contract](https://github.com/sjm42/hopaganda-proto/blob/master/docs/link.md#display-settings)).
+Every setting here, including stay-awake, can come from the relay's display defaults. Local values win with a
+standalone relay. Managed check-ins clear those values and the sign keeps the relay's policy through reboots.
+[BLE link contract](https://github.com/sjm42/hopaganda-proto/blob/master/docs/link.md#display-settings)
 
 BLE is closed during a panel refresh, which takes many seconds. Right after a refresh that changed what the panel
 shows, the display checks in again so the relay hears it at once; reconnecting to a bonded relay is cheap next to the
