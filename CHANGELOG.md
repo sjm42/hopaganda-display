@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (2026-12-21)
+
+- No firmware changes. Released alongside relay 1.4.0, built against the current protocol and renderer.
+
 ## 1.2.0 (2026-12-21)
 
 - Advertise BLE managed settings support. A managed greeting clears every local setting, locks the maintenance
