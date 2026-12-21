@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 (2026-12-21)
 
 - Check in early until the first frame arrives. A managed relay serves content only after Politburo approves the
   display, so a newly paired display used to wait a full check-in interval, up to half an hour on battery, or a press
