@@ -234,6 +234,21 @@ fn refresh_due(ctx: &Context<'_>) -> bool {
     }
 }
 
+/// The first early check-in after pairing without content, in seconds.
+pub const FIRST_FOLLOW_UP_S: u32 = 30;
+
+/// The next early check-in while a newly paired display waits for its first frame: 30 s, then doubling up to the
+/// regular interval. A relay serves nothing until the display is approved, which pairing from Politburo does within
+/// seconds and a despot approving by hand may do much later. `None` once the regular interval is reached.
+pub fn next_follow_up(previous_s: u32, checkin_s: u32) -> Option<u32> {
+    let next = if previous_s == 0 {
+        FIRST_FOLLOW_UP_S
+    } else {
+        previous_s.saturating_mul(2)
+    };
+    (next < checkin_s).then_some(next)
+}
+
 /// Seconds to sleep: the next check-in with jitter, or earlier if the daily refresh falls due first. After repeated
 /// abnormal restarts back off to an hour.
 pub fn sleep_seconds(
@@ -392,6 +407,12 @@ mod tests {
         c.abnormal_streak = 3;
         assert_eq!(plan(&c), Plan::Sleep);
         assert_eq!(sleep_seconds(&s, false, None, None, 3, 0), 3600);
+        // A display awaiting its first frame checks in early, doubling up to the regular interval.
+        let follow_ups: Vec<u32> =
+            std::iter::successors(next_follow_up(0, 1800), |&s| next_follow_up(s, 1800)).collect();
+        assert_eq!(follow_ups, [30, 60, 120, 240, 480, 960]);
+        assert_eq!(next_follow_up(0, 30), None);
+        assert_eq!(next_follow_up(u32::MAX, u32::MAX), None);
     }
 
     #[test]

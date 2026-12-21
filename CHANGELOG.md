@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Check in early until the first frame arrives. A managed relay serves content only after Politburo approves the
+  display, so a newly paired display used to wait a full check-in interval, up to half an hour on battery, or a press
+  of green. It now checks in again after 30 s, doubling up to the regular interval. A delivered frame ends the
+  follow-ups. The state lives in RTC memory, so a power-up starts over with its own check-in.
+
 ## 1.4.0 (2026-12-21)
 
 - Dependency updates: `embuild` 0.33.8, which drops `filetime`. `libc` stays at 0.2.191: 0.2.192 has no `flock`

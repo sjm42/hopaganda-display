@@ -82,6 +82,12 @@ const NO_SIGNAL: i32 = i32::MIN;
 /// Check-ins in a row that did not reach the relay.
 #[unsafe(link_section = ".rtc.data")]
 static RTC_LINK_MISSES: AtomicU32 = AtomicU32::new(0);
+/// Paired, but no frame from the relay yet: check in early until one arrives. See [`policy::next_follow_up`].
+#[unsafe(link_section = ".rtc.data")]
+static RTC_AWAITING_CONTENT: AtomicBool = AtomicBool::new(false);
+/// The last early check-in interval in seconds, 0 before the first.
+#[unsafe(link_section = ".rtc.data")]
+static RTC_FOLLOW_UP_S: AtomicU32 = AtomicU32::new(0);
 /// The relay's clock minus ours at the last check-in, in milliseconds. `NO_OFFSET` when unknown.
 #[unsafe(link_section = ".rtc.data")]
 static RTC_RELAY_OFFSET_MS: AtomicI32 = AtomicI32::new(NO_OFFSET);
@@ -1251,6 +1257,9 @@ impl Controller {
         if enrolled {
             println!("Enrolled{}", signal_text());
             self.board.signal(1);
+            // A managed relay serves content only once Politburo approves the display: come back early for it.
+            RTC_AWAITING_CONTENT.store(delivered.is_none(), Relaxed);
+            RTC_FOLLOW_UP_S.store(0, Relaxed);
         } else {
             d.with(|d| d.event(seconds(), "Enrollment ended without a relay"));
             self.board.signal(2);
@@ -1604,6 +1613,19 @@ impl Controller {
         Ok(green)
     }
 
+    /// An early check-in while a newly paired display has no frame from its relay, or `None`. A delivered frame, an
+    /// unpaired display or a crash loop ends the follow-ups.
+    fn follow_up(&self, checkin_s: u32) -> Option<u32> {
+        let bound = self.device.with(|d| d.binding().is_some());
+        let awaiting = RTC_AWAITING_CONTENT.load(Relaxed) && bound && !self.delivered && self.abnormal_streak == 0;
+        let next = awaiting
+            .then(|| policy::next_follow_up(RTC_FOLLOW_UP_S.load(Relaxed), checkin_s))
+            .flatten();
+        RTC_AWAITING_CONTENT.store(next.is_some(), Relaxed);
+        RTC_FOLLOW_UP_S.store(next.unwrap_or(0), Relaxed);
+        next
+    }
+
     fn sleep(&mut self) -> ! {
         self.refresh_power();
         let (settings, external, button_only) = self.device.with(|d| {
@@ -1614,7 +1636,7 @@ impl Controller {
                 policy::button_wake_only(d.binding().is_some(), low),
             )
         });
-        let seconds = policy::sleep_seconds(
+        let mut seconds = policy::sleep_seconds(
             &settings,
             external,
             now_local(),
@@ -1622,6 +1644,10 @@ impl Controller {
             self.abnormal_streak,
             unsafe { sys::esp_random() },
         );
+        if let Some(early) = self.follow_up(settings.checkin_s(external)) {
+            println!("Check-in: no content from the relay yet; trying again in {early} s");
+            seconds = seconds.min(u64::from(early));
+        }
         if self.abnormal_streak > 0
             && self.start != Start::Abnormal
             && let Some(nvs) = &self.maintenance

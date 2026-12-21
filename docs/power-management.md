@@ -10,6 +10,7 @@ Three independent decisions govern a wake-up. Is a check-in due? Are the desired
 | Minimum ordinary redraw interval | 30 minutes, configurable independently |
 | Maintenance full refresh | At least daily when sufficiently powered |
 | Development check-in | Around 10 seconds, persistent in development mode |
+| First content | After pairing without a frame: 30 s, doubling up to the regular interval, until the relay delivers one |
 
 Every setting here, including stay-awake, can come from the relay's display defaults. Local values win with a
 standalone relay. Managed check-ins clear those values and the sign keeps the relay's policy through reboots.
