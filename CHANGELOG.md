@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0 (2026-12-21)
+
+- Dependency updates: `embuild` 0.33.8, which drops `filetime`. `libc` stays at 0.2.191: 0.2.192 has no `flock`
+  for ESP-IDF, so esp-idf-sys does not compile with it.
+
 ## 1.3.0 (2026-12-21)
 
 - No firmware changes. Released alongside relay 1.4.0, built against the current protocol and renderer.
