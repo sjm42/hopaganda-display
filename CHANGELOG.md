@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.2 (2026-12-23)
+
+- Dependency updates only: `uuid` 1.30 and build tools. `libc` stays at 0.2.191.
+
 ## 1.5.1 (2026-12-22)
 
 - `libc` is pinned to `=0.2.191` in `Cargo.toml`, so `cargo update` keeps it: 0.2.192 has no `flock` for ESP-IDF

@@ -1,6 +1,6 @@
 [package]
 name = "hopaganda-display"
-version = "1.5.1"
+version = "1.5.2"
 authors = ["Sami J. Mäkinen <sjm@iki.fi>"]
 edition = "2024"
 resolver = "3"
