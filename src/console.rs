@@ -1,28 +1,36 @@
 // SPDX-License-Identifier: MIT
-//! One time format on every console line: `(YYYY-MM-DD HH:MM:SS.sss)` in UTC once the clock is set, `(up S.sss)`
-//! seconds since start until then. The crate's `println!` and `eprintln!` put it first. On the device, `install`
-//! also restamps ESP-IDF's own log lines and those of Rust's `log` crate, such as `I (…) wifi: …`.
+//! One format on every console line: ESP-IDF's letter for the level and the time, `I (YYYY-MM-DD HH:MM:SS.sss)` in UTC
+//! once the clock is set, `I (up S.sss)` seconds since start until then. The crate's `println!` (I), `warnln!` (W) and
+//! `eprintln!` (E) put it first. On the device, `install` also restamps ESP-IDF's own log lines and those of Rust's
+//! `log` crate, such as `I (…) wifi: …`.
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Clock readings before November 2023 count as unset.
 const CLOCK_SET_S: u64 = 1_700_000_000;
 
-/// Prefix the crate's `println!` and `eprintln!` lines.
+/// Prefix the crate's `println!`, `warnln!` and `eprintln!` lines.
 #[macro_export]
 macro_rules! println {
-    () => { ::std::println!("{}", $crate::console::stamp()) };
-    ($($arg:tt)*) => { ::std::println!("{}{}", $crate::console::stamp(), format_args!($($arg)*)) };
+    () => { ::std::println!("{}", $crate::console::stamp('I')) };
+    ($($arg:tt)*) => { ::std::println!("{}{}", $crate::console::stamp('I'), format_args!($($arg)*)) };
+}
+
+/// A line about something that failed and is retried, worked around or skipped.
+#[macro_export]
+macro_rules! warnln {
+    () => { ::std::println!("{}", $crate::console::stamp('W')) };
+    ($($arg:tt)*) => { ::std::println!("{}{}", $crate::console::stamp('W'), format_args!($($arg)*)) };
 }
 
 #[macro_export]
 macro_rules! eprintln {
-    () => { ::std::eprintln!("{}", $crate::console::stamp()) };
-    ($($arg:tt)*) => { ::std::eprintln!("{}{}", $crate::console::stamp(), format_args!($($arg)*)) };
+    () => { ::std::eprintln!("{}", $crate::console::stamp('E')) };
+    ($($arg:tt)*) => { ::std::eprintln!("{}{}", $crate::console::stamp('E'), format_args!($($arg)*)) };
 }
 
-/// `(time) ` for the start of a line.
-pub fn stamp() -> String {
-    format!("({}) ", time())
+/// `I (time) ` for the start of a line, with ESP-IDF's letter for its level: `E`, `W` or `I`.
+pub fn stamp(level: char) -> String {
+    format!("{level} ({}) ", time())
 }
 
 /// The calendar time, or the uptime while the clock is unset.
@@ -213,6 +221,16 @@ mod tests {
         // Expected values from an independent calendar library.
         assert_eq!(super::wall(1_765_000_000_042), "2025-12-06 05:46:40.042");
         assert_eq!(super::wall(951_782_400_999), "2000-02-29 00:00:00.999");
+    }
+
+    #[test]
+    fn our_lines_start_like_those_of_idf() {
+        let line = format!("{}Radio: off\n", super::stamp('W'));
+        assert!(line.starts_with("W (") && line.ends_with(") Radio: off\n"), "{line}");
+        assert_eq!(
+            super::restamp(line.as_bytes(), &super::time()).map(|l| l[0]),
+            Some(b'W')
+        );
     }
 
     #[test]

@@ -109,7 +109,7 @@ impl Link {
             }
         }
         if !(interval && phy && length) {
-            println!("BLE: fast link only in part: interval {interval}, 2M PHY {phy}, long packets {length}");
+            warnln!("BLE: fast link only in part: interval {interval}, 2M PHY {phy}, long packets {length}");
         }
     }
 

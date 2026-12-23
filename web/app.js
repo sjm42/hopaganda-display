@@ -20,7 +20,10 @@ const settingFields = [
 ];
 
 let token = loadToken();
-let active = "overview";
+/** The tabs and their addresses. */
+const PATHS = { overview: "/", image: "/image", settings: "/settings", tools: "/maintenance" };
+const tabAtAddress = () => Object.keys(PATHS).find((id) => PATHS[id] === location.pathname) ?? "overview";
+let active = tabAtAddress();
 let leaving = false;
 let noticeTimer;
 let settingsManaged;
@@ -296,7 +299,7 @@ function showSession(status) {
   // Everything but the status needs administration: show only what this access can use.
   for (const node of document.querySelectorAll("[data-access]")) node.hidden = !status.admin;
   const tab = document.querySelector(`[data-tab="${active}"]`);
-  if (tab?.hidden) show("overview").catch(() => {});
+  if (tab?.hidden) show("overview", false).catch(() => {});
 }
 
 async function refresh() {
@@ -405,11 +408,14 @@ function capitalized(text) {
   return /^ok\b/.test(text) ? `OK${text.slice(2)}` : text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-async function show(id) {
+/** Open a tab. Its address goes into the history unless it stays or is there already. */
+async function show(id, address = true) {
   active = id;
+  if (address && location.pathname !== PATHS[id]) history.pushState(null, "", PATHS[id]);
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== id;
   for (const button of document.querySelectorAll("[data-tab]")) {
-    button.setAttribute("aria-current", button.dataset.tab === id);
+    if (button.dataset.tab === id) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
   }
   if (id === "settings") await loadConfig();
   if (id === "image") await loadImage();
@@ -417,8 +423,12 @@ async function show(id) {
 }
 
 function bindControls() {
-  for (const button of document.querySelectorAll("[data-tab]")) {
-    button.onclick = handle(() => show(button.dataset.tab));
+  for (const link of document.querySelectorAll("[data-tab]")) {
+    link.onclick = (event) => {
+      // A new browser tab is the browser's business.
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      handle(() => show(link.dataset.tab))(event);
+    };
   }
   for (const button of document.querySelectorAll("[data-job]")) {
     button.onclick = handle(async () => {
@@ -442,7 +452,7 @@ function bindControls() {
     await refresh();
     if (!token) return;
     notify("Unlocked");
-    await show(active);
+    await show(tabAtAddress());
   });
   el("lock").onclick = () => {
     setToken("");
@@ -469,7 +479,17 @@ function bindControls() {
 
 for (let index = 0; index < 3; index++) addNetworkProfile(index);
 bindControls();
-handle(() => show("overview"))();
+addEventListener("popstate", handle(async () => {
+  await show(tabAtAddress(), false);
+  await refresh();
+}));
+handle(async () => {
+  const wanted = active;
+  for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== wanted;
+  // What this visitor may see comes first; a locked tab turns into Overview there.
+  if (wanted !== "overview") await refresh();
+  if (active === wanted) await show(wanted, false);
+})();
 // Status polls keep the masthead current on every tab and do not count as maintenance activity.
 setInterval(() => {
   if (!document.hidden) refresh().catch(() => {});

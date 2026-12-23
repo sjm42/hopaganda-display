@@ -148,7 +148,7 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
         .and_then(|_| wifi.connect())
         .is_err()
     {
-        println!("Wi-Fi: cannot start joining {}", p.ssid);
+        warnln!("Wi-Fi: cannot start joining {}", p.ssid);
         let _ = wifi.stop();
         return false;
     }
@@ -173,7 +173,7 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
             if address != shown {
                 match address {
                     Some(ip) => println!("Wi-Fi: joined {} as {ip}, {} dBm", p.ssid, s.rssi.load(Relaxed)),
-                    None => println!("Wi-Fi: {} lost its address", p.ssid),
+                    None => warnln!("Wi-Fi: {} lost its address", p.ssid),
                 }
                 shown = address;
             }
@@ -192,13 +192,13 @@ fn join(wifi: &mut EspWifi<'_>, p: &settings::Profile, d: &Device) -> bool {
                 }
             }
         } else if joined {
-            println!("Wi-Fi: lost {}", p.ssid);
+            warnln!("Wi-Fi: lost {}", p.ssid);
             break;
         }
         wait(300);
     }
     if !joined && !s.stop.load(Relaxed) {
-        println!("Wi-Fi: {} not joined in {JOIN_TIMEOUT_S} s", p.ssid);
+        warnln!("Wi-Fi: {} not joined in {JOIN_TIMEOUT_S} s", p.ssid);
     }
     joined
 }

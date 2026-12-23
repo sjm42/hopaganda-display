@@ -54,7 +54,7 @@ pub(super) fn panel_known(maintenance: Option<&EspDefaultNvs>) -> bool {
 
 pub(super) fn set_panel_known(maintenance: Option<&EspDefaultNvs>) {
     if maintenance.is_none_or(|n| n.set_u8(PANEL, E1002).is_err()) {
-        eprintln!("Panel: cannot store its kind; asking again next time");
+        warnln!("Panel: cannot store its kind; asking again next time");
     }
 }
 

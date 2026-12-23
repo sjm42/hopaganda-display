@@ -60,7 +60,7 @@ fn read(adc: ADC1<'_>, pin: Gpio1<'_>, enable: Gpio21<'_>) -> Option<u16> {
     match result {
         Ok(mv) if PLAUSIBLE_MV.contains(&mv) => u16::try_from(mv).ok(),
         Ok(mv) => {
-            println!("Battery: {mv} mV is implausible; not reported");
+            warnln!("Battery: {mv} mV is implausible; not reported");
             None
         }
         Err(e) => {

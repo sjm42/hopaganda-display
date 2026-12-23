@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 (2026-12-23)
+
+- The page's tabs have addresses, such as `/settings`, so that a reload stays where it was and bookmarks work.
+- Every console line starts with a letter for its level, `I`, `W` or `E`, as those from ESP-IDF do. Something that failed
+  and is retried, worked around or skipped is a `W`.
+
 ## 2.0.0 (2026-12-23)
 
 Works with relays of earlier versions.

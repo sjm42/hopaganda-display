@@ -451,7 +451,7 @@ pub fn run() -> anyhow::Result<()> {
         if let Some((version, digest)) = trial.split_once(' ')
             && version != VERSION
         {
-            println!("Firmware: the update to {version} was rolled back; it is not taken again");
+            warnln!("Firmware: the update to {version} was rolled back; it is not taken again");
             let _ = nvs.set_str(FW_REFUSED, digest);
         }
         let _ = nvs.remove(FW_TRIAL);
@@ -796,7 +796,7 @@ impl Controller {
                 !before && policy::low_battery(d.battery_mv, d.power)
             });
             if crossed {
-                println!("Battery: {mv} mV is low");
+                warnln!("Battery: {mv} mV is low");
                 self.device.with(|d| d.event(seconds(), "Battery low"));
             }
         }
@@ -858,7 +858,7 @@ impl Controller {
                 if failure != ble::Failure::Exchange {
                     remember_signal(None);
                 }
-                println!("Check-in: {} after {} ms", failure.text(), millis() - began);
+                warnln!("Check-in: {} after {} ms", failure.text(), millis() - began);
                 remember_link(match failure {
                     ble::Failure::NotFound | ble::Failure::Radio => 6,
                     ble::Failure::Connect => 7,
@@ -944,7 +944,7 @@ impl Controller {
         }
         if d.status.pending.load(Relaxed) {
             // An image on trial leaves the record as older firmware reads it, so a rollback still finds it.
-            println!("Settings: relay settings wait until this image is confirmed");
+            warnln!("Settings: relay settings wait until this image is confirmed");
             return;
         }
         if d.with(|d| d.settings_wanted(&offer)) {
@@ -990,7 +990,7 @@ impl Controller {
         let (battery, power) = d.with(|d| (d.battery_mv, d.power));
         if !status::firmware_power_ok(battery, power) {
             // Not even asked: the relay offers again at a check-in with more charge or external power.
-            println!(
+            warnln!(
                 "Firmware: battery {:.2} V is below {:.2} V on battery power; not updating",
                 f32::from(battery.unwrap_or(0)) / 1000.0,
                 f32::from(status::FIRMWARE_MIN_MV) / 1000.0
@@ -1016,7 +1016,7 @@ impl Controller {
         let forced = match link::firmware_choice(VERSION, build, &offer, refused) {
             link::FirmwareChoice::NotNewer | link::FirmwareChoice::Running => return None,
             link::FirmwareChoice::Refused => {
-                println!("Firmware: relay offers {offered}, which failed its trial here; skipped");
+                warnln!("Firmware: relay offers {offered}, which failed its trial here; skipped");
                 return None;
             }
             link::FirmwareChoice::Take => false,
@@ -1103,13 +1103,13 @@ impl Controller {
             Ok(Answer::Offer(offer)) => offer,
             Ok(Answer::Current) => return None,
             other => {
-                println!("Content: unexpected answer {other:?}");
+                warnln!("Content: unexpected answer {other:?}");
                 return None;
             }
         };
         match d.with(|d| d.plan_offer(&offer)) {
             link::OfferPlan::Refuse => {
-                println!("Content: revision {} does not suit this panel; refused", offer.revision);
+                warnln!("Content: revision {} does not suit this panel; refused", offer.revision);
                 d.with(|d| d.event(seconds(), "Relay offered an unsuitable frame"));
                 None
             }
@@ -1135,7 +1135,7 @@ impl Controller {
                         match hopaganda_proto::link::decode_response(&answer) {
                             Ok(Answer::Chunk { offset, data }) => transfer.push(offset, data).ok()?,
                             other => {
-                                println!("Content: relay answered {other:?} at byte {offset}");
+                                warnln!("Content: relay answered {other:?} at byte {offset}");
                                 return None;
                             }
                         }
@@ -1144,7 +1144,7 @@ impl Controller {
                     Some(())
                 })();
                 if fetched.is_none() {
-                    println!("Content: transfer of revision {} failed", offer.revision);
+                    warnln!("Content: transfer of revision {} failed", offer.revision);
                     remember_link(11);
                     d.with(|d| d.event(seconds(), "Content transfer failed"));
                     return None;
@@ -1157,7 +1157,7 @@ impl Controller {
                 );
                 let delivered = d.with(|d| d.deliver(transfer, seconds()));
                 let Ok((frame, state)) = delivered else {
-                    println!("Content: revision {} failed verification", offer.revision);
+                    warnln!("Content: revision {} failed verification", offer.revision);
                     remember_link(11);
                     d.with(|d| d.event(seconds(), "Delivered frame failed verification"));
                     return None;
@@ -1666,7 +1666,7 @@ impl Controller {
             unsafe { sys::esp_random() },
         );
         if let Some(early) = self.follow_up(settings.checkin_s(external)) {
-            println!("Check-in: no content from the relay yet; trying again in {early} s");
+            warnln!("Check-in: no content from the relay yet; trying again in {early} s");
             seconds = seconds.min(u64::from(early));
         }
         if self.abnormal_streak > 0

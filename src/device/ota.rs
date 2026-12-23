@@ -166,7 +166,7 @@ pub(super) fn over_link(
                     linked = true;
                 }
                 Err(e) => {
-                    println!("Firmware: reconnect {reconnects} failed: {e:#}");
+                    warnln!("Firmware: reconnect {reconnects} failed: {e:#}");
                     wait(RETRY_MS);
                     continue;
                 }
@@ -179,7 +179,7 @@ pub(super) fn over_link(
         let answer = match link.request(&request) {
             Ok(answer) => answer,
             Err(failure) => {
-                println!("Firmware: {} at byte {offset}; reconnecting to resume", failure.text());
+                warnln!("Firmware: {} at byte {offset}; reconnecting to resume", failure.text());
                 link.close();
                 linked = false;
                 continue;

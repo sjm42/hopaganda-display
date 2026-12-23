@@ -31,6 +31,8 @@ const MAX_CONNECTIONS: usize = 4;
 const BODY_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(45);
 const AP_ADDRESS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 42, 42, 1));
+/// The page's tabs have addresses of their own, so that a reload or a bookmark returns to one. The page is the same.
+const TABS: [&str; 3] = ["/image", "/settings", "/maintenance"];
 const ASSETS: &[(&str, &str, &[u8])] = &[
     (
         "/",
@@ -111,7 +113,10 @@ async fn serve(d: Arc<Device>) -> anyhow::Result<()> {
 
 fn router(d: Arc<Device>) -> Router {
     let mut app = Router::new();
-    for &(path, mime, gzip) in ASSETS {
+    let tabs = ASSETS[..1]
+        .iter()
+        .flat_map(|&(_, mime, page)| TABS.map(|path| (path, mime, page)));
+    for (path, mime, gzip) in ASSETS.iter().copied().chain(tabs) {
         app = app.route(
             path,
             get(move |headers: HeaderMap| async move {
