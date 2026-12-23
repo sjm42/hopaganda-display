@@ -25,6 +25,8 @@ pub enum Action {
     /// Physically refresh the panel with a screen.
     Show(Screen, Reason),
     Identify,
+    /// An administrator says that the panel is an E1002's.
+    PanelE1002,
     Restart,
     /// Leave maintenance and return to the sleep cycle.
     Leave,
@@ -266,6 +268,19 @@ impl<S: Store, F: Slots> Display<S, F> {
                     }
                 };
                 action = Action::Show(screen, Reason::Manual);
+                status = 202;
+                json!({"queued":true})
+            }
+            ("PUT", "panel") => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Panel {
+                    model: String,
+                }
+                if serde_json::from_slice::<Panel>(r.body)?.model != "E1002" {
+                    return Err(Error::Unsupported);
+                }
+                action = Action::PanelE1002;
                 status = 202;
                 json!({"queued":true})
             }

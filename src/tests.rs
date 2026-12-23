@@ -381,6 +381,10 @@ fn api_actions_and_ota_url_rules() {
         422
     );
     assert_eq!(call(&mut d, "POST", "leave", "", b"", "", true).action, Action::Leave);
+    let panel = call(&mut d, "PUT", "panel", "", br#"{"model":"E1002"}"#, "", true);
+    assert_eq!(panel.action, Action::PanelE1002);
+    let other = call(&mut d, "PUT", "panel", "", br#"{"model":"E1001"}"#, "", true);
+    assert_eq!((other.status, other.action), (422, Action::None));
     let ota = call(
         &mut d,
         "POST",

@@ -17,6 +17,30 @@ pub const FRAME_BYTES: usize = WIDTH as usize * HEIGHT as usize / 2;
 /// The controller uses 0 black, 1 white, 2 yellow, 3 red, 5 blue and 6 green. Code 4 is reserved.
 pub const CONTROLLER_CODE: [u8; 6] = [0x1, 0x0, 0x3, 0x2, 0x5, 0x6];
 
+/// Bytes the controller answers to [`command::REVISION`].
+pub const REVISION_BYTES: usize = 7;
+
+/// The panels that share this firmware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    E1002,
+    E1001,
+}
+
+/// Which panel the controller drives, by its revision bytes. None if the answer is of neither: the settings for one
+/// panel could damage another, so nothing is drawn then.
+///
+/// The E1002 answers `01 01 04 00 00 00 00`, although the ED2208's data sheet does not mention the command. The E1001's
+/// UC8179 answers three bytes of the product, three of the waveforms and `0c` for the chip. The line reads `ff` when
+/// nobody answers.
+pub fn identify(revision: &[u8; REVISION_BYTES]) -> Option<Kind> {
+    match revision {
+        [0x01, 0x01, 0x04, 0, 0, 0, 0] => Some(Kind::E1002),
+        [.., 0x0c] => Some(Kind::E1001),
+        _ => None,
+    }
+}
+
 pub mod command {
     pub const PANEL_SETTING: u8 = 0x00;
     pub const POWER_OFF: u8 = 0x02;
@@ -24,6 +48,7 @@ pub mod command {
     pub const DEEP_SLEEP: u8 = 0x07;
     pub const DATA_START: u8 = 0x10;
     pub const DISPLAY_REFRESH: u8 = 0x12;
+    pub const REVISION: u8 = 0x70;
 }
 
 /// Initialization after reset, before power-on. Each entry is a command and its data bytes.
@@ -76,6 +101,21 @@ mod tests {
         translate(&[0x23, 0x00, 0x00], &mut out);
         assert_eq!(out[0], 0x32);
         assert_eq!(out[1], 0x11, "white");
+    }
+
+    #[test]
+    fn tells_the_panels_apart() {
+        // Read from the first E1002.
+        assert_eq!(identify(&[0x01, 0x01, 0x04, 0, 0, 0, 0]), Some(Kind::E1002));
+        // The form in the UC8179's data sheet.
+        assert_eq!(identify(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x0c]), Some(Kind::E1001));
+        for unclear in [
+            [0xff; REVISION_BYTES],
+            [0; REVISION_BYTES],
+            [0x01, 0x01, 0x05, 0, 0, 0, 0],
+        ] {
+            assert_eq!(identify(&unclear), None);
+        }
     }
 
     #[test]

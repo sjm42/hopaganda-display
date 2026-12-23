@@ -7,7 +7,10 @@ use super::*;
 use crate::panel::{self, INIT, command};
 use esp_idf_svc::hal::{
     gpio::{AnyIOPin, Input, Output},
-    spi::{Dma, SpiDeviceDriver, SpiDriver, SpiDriverConfig, config::Config as SpiConfig},
+    spi::{
+        Dma, SpiDeviceDriver, SpiDriver, SpiDriverConfig,
+        config::{Config as SpiConfig, Duplex},
+    },
 };
 use hopaganda_render::Frame;
 
@@ -20,6 +23,10 @@ pub(super) enum PanelError {
     Bus,
     /// BUSY never asserted after the refresh command: wrong polarity, wiring or a dead controller.
     NoBusy,
+    /// An E1001's panel, which this firmware cannot draw on yet.
+    OtherPanel,
+    /// The controller's answer fits no panel this firmware knows.
+    UnknownPanel,
     /// BUSY stayed asserted past the timeout. Never treated as completion.
     Timeout,
 }
@@ -31,6 +38,8 @@ pub(super) struct Epd {
     busy: PinDriver<'static, Input>,
     // The SD card shares the bus. Keep its chip select released.
     _sd_cs: PinDriver<'static, Output>,
+    /// The panel is an E1002's. Until then the controller is asked before drawing.
+    pub known: bool,
 }
 
 pub(super) struct Pins {
@@ -55,7 +64,8 @@ impl Epd {
             None::<AnyIOPin>,
             &SpiDriverConfig::new().dma(Dma::Auto(CHUNK)),
         )?;
-        let config = SpiConfig::new().baudrate(4.MHz().into()).write_only(true);
+        // The controller answers on the line it is written to.
+        let config = SpiConfig::new().baudrate(4.MHz().into()).duplex(Duplex::Half3Wire);
         let spi = SpiDeviceDriver::new(driver, Some(p.cs), &config)?;
         let mut reset = PinDriver::output(p.reset)?;
         reset.set_high()?;
@@ -65,6 +75,7 @@ impl Epd {
             reset,
             busy: PinDriver::input(p.busy, Pull::Up)?,
             _sd_cs: sd_cs,
+            known: false,
         })
     }
 
@@ -82,6 +93,15 @@ impl Epd {
             }
         }
         Ok(())
+    }
+
+    /// The controller's revision bytes.
+    fn revision(&mut self) -> std::result::Result<[u8; panel::REVISION_BYTES], PanelError> {
+        self.command(command::REVISION, &[])?;
+        self.dc.set_high().map_err(|_| PanelError::Bus)?;
+        let mut answer = [0; panel::REVISION_BYTES];
+        self.spi.read(&mut answer).map_err(|_| PanelError::Bus)?;
+        Ok(answer)
     }
 
     /// Wait for BUSY to release. Returns the elapsed milliseconds.
@@ -107,6 +127,21 @@ impl Epd {
         self.reset.set_high().map_err(|_| PanelError::Bus)?;
         wait(10);
         self.wait_idle(2000)?;
+        if !self.known {
+            // The settings below are for the E1002's panel and could damage another.
+            let revision = self.revision()?;
+            println!("Panel: controller revision {revision:02x?}");
+            let other = match panel::identify(&revision) {
+                Some(panel::Kind::E1002) => None,
+                Some(panel::Kind::E1001) => Some(PanelError::OtherPanel),
+                None => Some(PanelError::UnknownPanel),
+            };
+            if let Some(error) = other {
+                let _ = self.command(command::DEEP_SLEEP, &[0xa5]);
+                return Err(error);
+            }
+            self.known = true;
+        }
         for (cmd, data) in INIT {
             self.command(*cmd, data)?;
         }

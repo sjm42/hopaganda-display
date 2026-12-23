@@ -168,6 +168,7 @@ All requests need `X-Hopaganda: 1`. Administrative requests also need `Authoriza
 | `GET /api/v1/frame` | Stored frame metadata |
 | `GET /api/v1/frame/data` | The stored zlib stream |
 | `PUT /api/v1/frame?format=3&width=800&height=480[&fingerprint=…][&revision=…]` | Store and show a frame, up to 256 KiB |
+| `PUT /api/v1/panel` `{"model":"E1002"}` | Say that the panel is an E1002's, if the console says `UnknownPanel` |
 | `POST /api/v1/refresh` `{"screen":"content"\|"diagnostics"\|"test-pattern"}` | Queue a local redraw |
 | `POST /api/v1/identify`, `/restart`, `/leave` | Beep and flash, restart, leave maintenance |
 | `POST /api/v1/checkin` | Check in with the bound relay and fetch new content; 404 when unpaired |

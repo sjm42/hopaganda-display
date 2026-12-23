@@ -25,6 +25,10 @@ Use [Seeed's peripheral cookbook](https://wiki.seeedstudio.com/reterminal_e10xx_
 
 ## Observed on hardware
 
+- 2026-12-23: the controller answers command `0x70` on its data line with `01 01 04 00 00 00 00`, at 1 and 4 MHz and
+  after every reset, although the ED2208 data sheet has no such command. `0x71` answers `02`. Without a command the line
+  reads `ff`. The UC8179 of the E1001 answers `0x70` with seven bytes ending in `0c`, by its data sheet.
+
 First unit, 2026-12-17, display 0.1.0 (uncommitted development tree), powered and flashed over USB-C:
 
 - ESP32-S3 revision v0.2 with 40 MHz crystal. Winbond 32 MiB flash runs in DIO at 80 MHz. AP Memory 8 MiB octal PSRAM

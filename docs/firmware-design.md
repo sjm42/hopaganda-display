@@ -39,6 +39,10 @@ portable frame store, API, wake policy, panel translation and screens build and 
   fingerprint. The values in effect take each field from the local layer, else the relay's, else the firmware default.
   The local layer is written field by field, so older firmware reads the rest as its defaults after a rollback. An unreadable record is never overwritten automatically. The sign runs read-only with defaults until a
   factory reset.
+- **Panel check.** Before its first drawing the display asks the panel's controller for its revision, and stores the
+  answer once it is an E1002's, outside the record and through a factory reset. A display that has drawn content with
+  earlier firmware is an E1002. On an E1001's panel, or after an unclear answer, nothing is drawn, as the settings for
+  one panel could damage another. The refresh error in the status says so. `PUT /api/v1/panel` overrides an unclear answer.
 - **Applied state** changes only after a BUSY-confirmed refresh of exactly the stored fingerprint. A timeout or
   missing BUSY is reported as an error, not as completion.
 - **Wake** uses ESP-IDF reset and wake causes. Deep sleep keeps the last refresh time in RTC memory. A power-up or

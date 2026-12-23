@@ -6,6 +6,9 @@ use esp_idf_svc::{
     nvs::{EspCustomNvs, EspCustomNvsPartition, EspDefaultNvs, EspDefaultNvsPartition},
 };
 
+const PANEL: &str = "panel";
+const E1002: u8 = 1;
+
 pub(super) struct Nvs(Option<EspCustomNvs>);
 
 impl Store for Nvs {
@@ -41,6 +44,18 @@ fn check(code: i32) -> Result<()> {
 pub(super) fn maintenance() -> Result<EspDefaultNvs> {
     let partition = EspDefaultNvsPartition::take_with(false).map_err(|_| Error::Storage)?;
     EspDefaultNvs::new(partition, "maintenance", true).map_err(|_| Error::Storage)
+}
+
+/// Whether the panel is known to be an E1002's. Kept outside the record, which older firmware must be able to read, and
+/// through a factory reset, which does not change the panel.
+pub(super) fn panel_known(maintenance: Option<&EspDefaultNvs>) -> bool {
+    maintenance.is_some_and(|n| n.get_u8(PANEL).ok().flatten() == Some(E1002))
+}
+
+pub(super) fn set_panel_known(maintenance: Option<&EspDefaultNvs>) {
+    if maintenance.is_none_or(|n| n.set_u8(PANEL, E1002).is_err()) {
+        eprintln!("Panel: cannot store its kind; asking again next time");
+    }
 }
 
 /// Erase the display record and frame metadata. The marker makes an interrupted reset complete at next boot.

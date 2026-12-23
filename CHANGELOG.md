@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0 (2026-12-23)
+
+Works with relays of earlier versions.
+
+- Before its first drawing the display asks its panel's controller who it is, and stores the answer once it is an E1002.
+  It draws nothing on an E1001, which this firmware cannot drive yet, or after an unclear answer, because the E1002's
+  settings could damage another panel. Displays that have shown content before go on as they are. `PUT /api/v1/panel`
+  overrides an unclear answer. The E1002 and the E1001 are to share one firmware.
+
 ## 1.5.2 (2026-12-23)
 
 - Dependency updates only: `uuid` 1.30 and build tools. `libc` stays at 0.2.191.

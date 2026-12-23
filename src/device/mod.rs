@@ -507,7 +507,7 @@ pub fn run() -> anyhow::Result<()> {
         channel: p.ledc.channel0,
     })?;
     board.sounds = sounds;
-    let epd = Epd::new(epd::Pins {
+    let mut epd = Epd::new(epd::Pins {
         spi: p.spi2,
         sclk: p.pins.gpio7,
         mosi: p.pins.gpio9,
@@ -519,6 +519,14 @@ pub fn run() -> anyhow::Result<()> {
     })
     .map_err(|error| eprintln!("Panel unavailable: {error}"))
     .ok();
+    if let Some(epd) = &mut epd {
+        epd.known = storage::panel_known(maintenance.as_ref());
+        // Earlier firmware has drawn content on this panel, which only works on an E1002.
+        if !epd.known && display.applied_state().is_some() {
+            epd.known = true;
+            storage::set_panel_known(maintenance.as_ref());
+        }
+    }
 
     let (actions, rx) = sync_channel(4);
     let device = Arc::new(Device {
@@ -1371,7 +1379,11 @@ impl Controller {
         };
         s.panel_busy.store(true, Relaxed);
         self.board.led(true);
+        let known = epd.known;
         let result = epd.show(frame);
+        if epd.known && !known {
+            storage::set_panel_known(self.maintenance.as_ref());
+        }
         self.board.led(false);
         s.panel_busy.store(false, Relaxed);
         // Count the attempt even when it fails, so periodic wakes cannot retry a refresh before the next daily
@@ -1406,6 +1418,8 @@ impl Controller {
                 let text = match error {
                     epd::PanelError::Bus => "bus",
                     epd::PanelError::NoBusy => "busy never asserted",
+                    epd::PanelError::OtherPanel => "an E1001 panel, which this firmware cannot draw on yet",
+                    epd::PanelError::UnknownPanel => "unknown panel, not drawn on",
                     epd::PanelError::Timeout => "busy timeout",
                 };
                 if let Ok(mut e) = s.refresh_error.lock() {
@@ -1472,6 +1486,13 @@ impl Controller {
 
             match self.actions.try_recv() {
                 Ok(Action::Show(screen, reason)) => self.show(screen, reason),
+                Ok(Action::PanelE1002) => {
+                    if let Some(epd) = &mut self.epd {
+                        epd.known = true;
+                        storage::set_panel_known(self.maintenance.as_ref());
+                    }
+                    self.show(Screen::Best, Reason::Manual);
+                }
                 Ok(Action::Identify) => self.board.signal(5),
                 Ok(Action::Restart) => {
                     wait(500);

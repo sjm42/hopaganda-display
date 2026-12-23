@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "hopaganda-display"
-version = "1.5.2"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "hopaganda-proto"
-version = "1.6.1"
+version = "2.0.0"
 dependencies = [
  "serde",
  "serde_json",
