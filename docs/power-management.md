@@ -25,7 +25,22 @@ A display with Wi-Fi but no relay, being deployed or just removed, stays in main
 battery below 3.5 V (read again every few seconds during maintenance, with the radio on, so a little low) it sleeps
 and wakes only on a button: with no relay there is nothing to check in for.
 
-Use integer seconds, centrally manageable settings and a separate persistent configuration revision. Keep production defaults common across models until measurements justify differences. Typical publication policy may be as slow as eight hours. Detect actual external power when possible. A fully charged battery can be connected without charging. If detection is unreliable use the explicit profile. Handle a USB transition at the next wake if no convenient hardware event exists.
+Use integer seconds, centrally manageable settings and a separate persistent configuration revision. Keep production defaults common across models until measurements justify differences. Typical publication policy may be as slow as eight hours. Detect actual external power when possible. A fully charged battery can be connected without charging. If detection is unreliable use the explicit profile. A sleeping display cannot notice USB coming or going: the charger's interrupt line reaches only a test point, so the change is seen at the next wake.
+
+## On USB power
+
+With the charger reporting external power the display does not sleep. It waits awake between check-ins with the radio
+idle, looks at the buttons all the time and at the charger every second. A changed power source is read twice before it
+counts. After that:
+
+- When USB goes, the display checks in at once and then sleeps between check-ins, as always on battery.
+- When the daily refresh is due it sleeps for one second. The new start draws the refresh, and memory that piled up over the
+  day is gone. The same follows maintenance, since the Wi-Fi driver starts only once per boot.
+- When the charger does not answer, or after repeated crashes, the display uses deep sleep on USB too.
+
+It keeps two times in system NVS, written only when they change: since when it runs on battery, and when the battery was
+first full after USB last came. Topping up later does not move the second. A time is left out when the display cannot know
+it: USB went while it was switched off, or its clock was not set. The relay gets both at each check-in.
 
 ## Wake decision
 

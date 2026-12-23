@@ -49,6 +49,8 @@ portable frame store, API, wake policy, panel translation and screens build and 
   reset redraws once. Timer wakes redraw only for the daily refresh: once the local hour `refresh_hour` has passed
   since the last refresh, counting failed attempts, or a day after it while the clock is unset. Three
   consecutive abnormal resets stop recovery redraws until a normal cycle completes. `min_redraw_s` takes effect with relay delivery, since 1.0.
+- **External power** keeps the display awake between check-ins: `Controller::rest` waits there or goes to deep sleep. See
+  [power management](power-management.md#on-usb-power).
 - **Wi-Fi** runs only during maintenance, with no NVS-persisted driver state.
 - **Time** comes from SNTP while maintenance Wi-Fi is joined, otherwise from the bound relay's `Welcome` on each
   check-in when the clock is unset or two seconds off. ESP-IDF keeps the clock through deep sleep, not through power

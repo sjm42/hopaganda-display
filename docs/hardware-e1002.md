@@ -9,7 +9,7 @@
 | User buttons | Active low. Green/right GPIO3, middle GPIO4, left GPIO5. |
 | Feedback | Inverted LED on GPIO6 and buzzer on GPIO45 |
 | Battery | GPIO21 high switches a ½ divider onto GPIO1 (ADC1 channel 0), read at 12 dB, per Seeed's cookbook. The charge curve is Seeed's from its ESPHome guide. |
-| Charger | SY6974B (BQ25601 register map) at I²C 0x6b on SDA GPIO39, SCL GPIO40, read-only: REG08 VBUS_STAT, CHRG_STAT and PG_STAT, REG0A VBUS_GD. From the [FrameOS](https://github.com/FrameOS/frameos/pull/617) bench notes and Seeed's V1.2 schematic as they cite it; Seeed's guide does not document it. Awaiting a reading on our unit. |
+| Charger | SY6974B (BQ25601 register map) at I²C 0x6b on SDA GPIO39, SCL GPIO40, read-only: REG08 VBUS_STAT, CHRG_STAT and PG_STAT, REG0A VBUS_GD. From the [FrameOS](https://github.com/FrameOS/frameos/pull/617) bench notes and Seeed's V1.2 schematic as they cite it; Seeed's guide does not document it. Awaiting a reading on our unit. In the V1.2 schematic its interrupt goes only to test point TP4 and its status output only to the red LED, so USB coming or going cannot wake the ESP32 from deep sleep. |
 | I²C | SDA GPIO19, SCL GPIO20. Do not copy the relay's USB pin assumptions. |
 | Serial | USB-C enumerates as a CH340 bridge (`1a86:7523`, no serial number) to UART0, RX GPIO44 and TX GPIO43. The console runs at 115200. Native USB-Serial/JTAG is not on the connector. |
 

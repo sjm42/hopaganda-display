@@ -98,8 +98,8 @@ impl Board {
     }
 
     /// Measure a gesture that is already in progress. `woke` marks buttons that triggered the wake even if they were
-    /// released before the firmware could sample them. Gives up after the reset threshold.
-    pub fn measure(&mut self, woke: Buttons) -> Held {
+    /// released before the firmware could sample them, `boot_ms` after the press. Gives up after the reset threshold.
+    pub fn measure(&mut self, woke: Buttons, boot_ms: u32) -> Held {
         let mut held = Held::default();
         let start = millis();
         let mut seen = woke;
@@ -112,7 +112,7 @@ impl Board {
             last = now;
             // A button that woke the chip and is still down at the first sample has been held since before the
             // application started. Credit that boot time, so a long press does not need the boot added on top.
-            let boot = |woken: bool| if first && woken { now as u32 } else { 0 };
+            let boot = |woken: bool| if first && woken { boot_ms } else { 0 };
             seen.green |= b.green;
             seen.middle |= b.middle;
             seen.left |= b.left;

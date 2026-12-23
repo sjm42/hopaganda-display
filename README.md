@@ -23,6 +23,7 @@ settings page across reboots. The green button still checks in as usual.
 | 1.2.0 checkout | Settings locked by a managed relay, dotted and underscored hostnames. See the [changelog](CHANGELOG.md). |
 | 2.0.0 | Asks the panel's controller who it is before the first drawing, and draws only on an E1002 |
 | 2.1.0 | Page tabs with addresses, a level letter on every console line |
+| 2.2.0 | Awake between check-ins on USB power, a check-in when USB is unplugged, since when it runs on battery and when it was last full |
 | Later | Signed firmware packages |
 
 - [Build, flash, use and hardware checks](docs/bring-up.md)

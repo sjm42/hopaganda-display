@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 (2026-12-23)
+
+- **On USB power the display stays awake** between check-ins instead of going to deep sleep, with the radio idle. Buttons
+  react at once. It restarts once a day, just before the daily refresh, which clears its memory. On battery nothing
+  changes.
+- When USB is unplugged the display notices within about a second, checks in and then sleeps as before. It could not
+  notice that in deep sleep.
+- The display remembers since when it runs on battery and when its battery was last full, and tells its relay. Relays from
+  2.2.0 show it. Earlier relays work as before.
+- A request to enter maintenance is no longer lost when the relay gives it at a second check-in right after a refresh.
+
 ## 2.1.0 (2026-12-23)
 
 - The page's tabs have addresses, such as `/settings`, so that a reload stays where it was and bookmarks work.

@@ -14,6 +14,7 @@ mod wifi;
 use super::*;
 use crate::{
     policy::{Context, Plan, Reason, Screen, Start},
+    power::PowerLog,
     status,
 };
 use board::{Board, Buttons};
@@ -43,6 +44,8 @@ use std::{
 use storage::{Nvs, Partition};
 
 const RTC_VALID: u32 = 0x4847_4431;
+/// System NVS: the [`PowerLog`], when the power last changed.
+const POWER_LOG: &str = "power_log";
 /// System NVS: the version and package SHA-256 of a relay-delivered image on trial.
 const FW_TRIAL: &str = "fw_trial";
 /// System NVS: the SHA-256 of a package whose image failed its trial, never taken again.
@@ -377,6 +380,8 @@ fn classify(reason: sys::esp_reset_reason_t, cause: sys::esp_sleep_source_t) -> 
 
 /// How often maintenance reads the charger again, so the page and the next check-in follow USB being plugged in.
 const POWER_POLL_S: u64 = 5;
+/// The same while waiting awake on external power, where the display goes to sleep soon after USB is unplugged.
+const WAIT_POWER_POLL_MS: u64 = 1000;
 
 struct Controller {
     device: Arc<Device>,
@@ -387,7 +392,9 @@ struct Controller {
     maintenance: Option<EspDefaultNvs>,
     modem: Option<esp_idf_svc::hal::modem::Modem<'static>>,
     actions: Receiver<Action>,
-    since_refresh: Option<u64>,
+    power_log: PowerLog,
+    /// The last charger reading, `None` when it did not answer. [`Device`] keeps the last known state instead.
+    charger_read: Option<Power>,
     abnormal_streak: u8,
     start: Start,
     /// A check-in in this wake delivered a frame and refreshed the panel with it.
@@ -426,7 +433,6 @@ pub fn run() -> anyhow::Result<()> {
     } else {
         0
     };
-    let rtc_valid = RTC_MAGIC.load(Relaxed) == RTC_VALID;
     RTC_WAKES.fetch_add(1, Relaxed);
     println!(
         "Hopaganda display {VERSION} build {} IDF {} flash {flash_size} PSRAM {} slot {} start {wake}",
@@ -486,7 +492,8 @@ pub fn run() -> anyhow::Result<()> {
     };
     display.battery_mv = battery.read();
     let mut charger = charger::Charger::new(p.i2c0, p.pins.gpio39, p.pins.gpio40);
-    display.power = charger.read();
+    let charger_read = charger.read();
+    display.power = charger_read;
     match display.battery_mv {
         Some(mv) => println!(
             "Battery: {mv} mV, {} %, {}",
@@ -558,37 +565,22 @@ pub fn run() -> anyhow::Result<()> {
     };
     let measured = millis();
     let held = if woke.any() || board.buttons().any() {
-        board.measure(woke)
+        board.measure(woke, measured as u32)
     } else {
         Default::default()
     };
     let gesture = policy::gesture(held);
-    let since_refresh = (rtc_valid && matches!(start, Start::Timer | Start::Button))
-        .then(|| u64::from(clock().saturating_sub(RTC_LAST_REFRESH.load(Relaxed))));
-    let (plan, check_in) = device.with(|d| {
-        let ctx = Context {
-            start,
-            gesture,
-            since_refresh_s: since_refresh,
-            clock: now_local().map(|now| policy::Clock {
-                now,
-                last_refresh: (rtc_valid && RTC_LAST_REFRESH.load(Relaxed) != 0)
-                    .then(|| u64::from(RTC_LAST_REFRESH.load(Relaxed))),
-            }),
-            abnormal_streak,
-            unverified_image: unverified,
-            relay_trial: ble_trial,
-            bound: d.binding().is_some(),
-            low_battery: policy::low_battery(d.battery_mv, d.power),
-            settings: &d.settings(),
-        };
-        let plan = policy::plan(&ctx);
-        (plan, policy::checks_in(&ctx, plan))
-    });
+    let (plan, check_in) = choose(&device, start, gesture, abnormal_streak, unverified, ble_trial);
     println!(
-        "Gesture {gesture:?} ({held:?}, sampled from {measured} ms), since refresh {since_refresh:?} s, plan {plan:?}, \
-         check-in {check_in}"
+        "Gesture {gesture:?} ({held:?}, sampled from {measured} ms), since refresh {:?} s, plan {plan:?}, \
+         check-in {check_in}",
+        since_refresh()
     );
+    let power_log = maintenance
+        .as_ref()
+        .and_then(|nvs| nvs_text(nvs, POWER_LOG))
+        .map(|text| PowerLog::parse(&text))
+        .unwrap_or_default();
 
     let mut controller = Controller {
         device,
@@ -599,7 +591,8 @@ pub fn run() -> anyhow::Result<()> {
         maintenance,
         modem: Some(p.modem),
         actions: rx,
-        since_refresh,
+        power_log,
+        charger_read,
         abnormal_streak,
         start,
         delivered: false,
@@ -607,32 +600,80 @@ pub fn run() -> anyhow::Result<()> {
         report_due: false,
         enter_maintenance: false,
     };
-    let mut plan = plan;
+    // A second reading, before a change since the last wake counts.
+    controller.refresh_power();
     if let Some(trial) = trial.filter(|_| ble_trial) {
         controller.confirm_trial(&trial);
     }
-    let check_in = check_in && !ble_trial;
-    if check_in && controller.check_in() == Some(link::Outcome::Removed) && plan == Plan::Sleep {
-        // The relay let this display go: replace its content with the unpaired identification.
-        plan = Plan::Show(Screen::Best, Reason::Manual);
+    let mut plan = controller.visited(plan, check_in && !ble_trial);
+    let mut announce = gesture == policy::Gesture::Maintenance;
+    loop {
+        controller.execute(plan, announce)?;
+        (plan, announce) = controller.rest();
     }
-    if controller.delivered && matches!(plan, Plan::Show(Screen::Best, _)) {
-        // The delivered frame is the best image and is already on the panel.
-        plan = Plan::Sleep;
-    }
-    if std::mem::take(&mut controller.enter_maintenance) {
-        // Asked by the relay at a check-in of this wake. The panel keeps its content: nobody need be there to read an
-        // access screen, and the relay's display list links to the page.
-        plan = match plan {
-            Plan::Sleep => Plan::Maintenance(None),
-            Plan::Show(Screen::Best, reason) => Plan::Maintenance(Some(reason)),
-            other => other,
+}
+
+/// Seconds since the last panel refresh, when known across sleep.
+fn since_refresh() -> Option<u64> {
+    let at = RTC_LAST_REFRESH.load(Relaxed);
+    (RTC_MAGIC.load(Relaxed) == RTC_VALID && at != 0).then(|| u64::from(clock().saturating_sub(at)))
+}
+
+/// What to do after a start or wake, and whether to check in first.
+fn choose(
+    device: &Device,
+    start: Start,
+    gesture: policy::Gesture,
+    abnormal_streak: u8,
+    unverified_image: bool,
+    relay_trial: bool,
+) -> (Plan, bool) {
+    let since_refresh = since_refresh();
+    device.with(|d| {
+        let ctx = Context {
+            start,
+            gesture,
+            since_refresh_s: since_refresh,
+            clock: now_local().map(|now| policy::Clock {
+                now,
+                last_refresh: since_refresh.map(|_| u64::from(RTC_LAST_REFRESH.load(Relaxed))),
+            }),
+            abnormal_streak,
+            unverified_image,
+            relay_trial,
+            bound: d.binding().is_some(),
+            low_battery: policy::low_battery(d.battery_mv, d.power),
+            settings: &d.settings(),
         };
-    }
-    controller.execute(plan, gesture == policy::Gesture::Maintenance)
+        let plan = policy::plan(&ctx);
+        (plan, policy::checks_in(&ctx, plan))
+    })
 }
 
 impl Controller {
+    /// Check in if asked to, and return what is left of the plan after it.
+    fn visited(&mut self, mut plan: Plan, check_in: bool) -> Plan {
+        self.delivered = false;
+        if check_in && self.check_in() == Some(link::Outcome::Removed) && plan == Plan::Sleep {
+            // The relay let this display go: replace its content with the unpaired identification.
+            plan = Plan::Show(Screen::Best, Reason::Manual);
+        }
+        if self.delivered && matches!(plan, Plan::Show(Screen::Best, _)) {
+            // The delivered frame is the best image and is already on the panel.
+            plan = Plan::Sleep;
+        }
+        if std::mem::take(&mut self.enter_maintenance) {
+            // Asked by the relay at this check-in. The panel keeps its content: nobody need be there to read an access
+            // screen, and the relay's display list links to the page.
+            plan = match plan {
+                Plan::Sleep => Plan::Maintenance(None),
+                Plan::Show(Screen::Best, reason) => Plan::Maintenance(Some(reason)),
+                other => other,
+            };
+        }
+        plan
+    }
+
     fn execute(&mut self, plan: Plan, announce: bool) -> anyhow::Result<()> {
         match plan {
             Plan::Show(screen, reason) => self.show(screen, reason),
@@ -677,7 +718,108 @@ impl Controller {
             Plan::Sleep => {}
         }
         self.report();
-        self.sleep()
+        Ok(())
+    }
+
+    /// Wait for the next thing to do. On external power the display waits awake and this returns the next plan and
+    /// whether to show the access screen. Otherwise it goes to deep sleep, which ends in a new start.
+    fn rest(&mut self) -> (Plan, bool) {
+        loop {
+            self.refresh_power();
+            self.report();
+            if std::mem::take(&mut self.enter_maintenance) {
+                return (Plan::Maintenance(None), false);
+            }
+            let (settings, power) = self.device.with(|d| (d.settings(), d.power));
+            let external = power.is_some_and(Power::external);
+            let mut pause = policy::sleep_seconds(
+                &settings,
+                external,
+                now_local(),
+                since_refresh(),
+                self.abnormal_streak,
+                unsafe { sys::esp_random() },
+            );
+            if let Some(early) = self.follow_up(settings.checkin_s(external)) {
+                warnln!("Check-in: no content from the relay yet; trying again in {early} s");
+                pause = pause.min(u64::from(early));
+            }
+            if self.abnormal_streak > 0 && self.start != Start::Abnormal {
+                // A cycle that began normally and got here ends the abnormal streak.
+                self.abnormal_streak = 0;
+                if let Some(nvs) = &self.maintenance {
+                    let _ = nvs.remove("abnormal");
+                }
+            }
+            if !policy::waits_awake(self.charger_read, self.abnormal_streak) {
+                self.sleep(pause);
+            }
+            if self.modem.is_none() {
+                // Maintenance has used the Wi-Fi driver, which starts once per boot.
+                println!("Starting afresh after maintenance");
+                self.sleep(1);
+            }
+            let Some(gesture) = self.wait_awake(pause) else {
+                // USB was unplugged, or the charger does not answer.
+                continue;
+            };
+            self.start = if gesture == policy::Gesture::None {
+                Start::Timer
+            } else {
+                Start::Button
+            };
+            let (plan, check_in) = choose(&self.device, self.start, gesture, self.abnormal_streak, false, false);
+            if matches!(plan, Plan::Show(_, Reason::Daily)) {
+                // The new start draws the daily refresh and clears whatever memory has piled up since the last one.
+                println!("Daily refresh is due: starting afresh");
+                self.sleep(1);
+            }
+            println!("Gesture {gesture:?}, plan {plan:?}, check-in {check_in}");
+            return (self.visited(plan, check_in), gesture == policy::Gesture::Maintenance);
+        }
+    }
+
+    /// Wait on external power with the radio idle, for `pause` seconds or until a button is used. `None` when external
+    /// power is gone.
+    fn wait_awake(&mut self, pause: u64) -> Option<policy::Gesture> {
+        let free = |kind| unsafe { sys::heap_caps_get_free_size(kind) } / 1024;
+        println!(
+            "On external power: awake, next check-in in {pause} s; memory free: {} kB internal, {} kB PSRAM",
+            free(sys::MALLOC_CAP_INTERNAL),
+            free(sys::MALLOC_CAP_SPIRAM)
+        );
+        let deadline = millis() + pause * 1000;
+        let mut next_power = millis() + WAIT_POWER_POLL_MS;
+        // A button still held from before is not a new press.
+        let mut released = false;
+        while millis() < deadline {
+            feed_watchdog();
+            let pressed = self.board.buttons();
+            if released && pressed.any() {
+                let gesture = policy::gesture(self.board.measure(pressed, 0));
+                if gesture != policy::Gesture::None {
+                    self.measure_battery();
+                    return Some(gesture);
+                }
+                released = false;
+            }
+            released |= !pressed.any();
+            if millis() >= next_power {
+                next_power = millis() + WAIT_POWER_POLL_MS;
+                self.refresh_power();
+                if !policy::waits_awake(self.charger_read, self.abnormal_streak) {
+                    self.measure_battery();
+                    return None;
+                }
+                self.report();
+                if self.enter_maintenance {
+                    return None;
+                }
+            }
+            wait(20);
+        }
+        self.measure_battery();
+        Some(policy::Gesture::None)
     }
 
     /// Build the frame for a screen. Returns it with the stored fingerprint when it is the stored content.
@@ -773,13 +915,44 @@ impl Controller {
     /// Read the charger again: USB may have come or gone since the wake began. A change is logged; a failed read keeps
     /// the last state.
     fn refresh_power(&mut self) {
-        let Some(power) = self.charger.read() else {
+        let external = self.device.with(|d| d.power.map(Power::external));
+        let mut read = self.charger.read();
+        if read.is_none() || read.map(Power::external) != external {
+            // Look twice before the display changes its ways.
+            wait(100);
+            read = self.charger.read();
+        }
+        self.charger_read = read;
+        let Some(power) = read else {
             return;
         };
         let before = self.device.with(|d| d.power.replace(power));
         if before != Some(power) {
             println!("Charger: {}", status::power_text(Some(power)));
             self.device.with(|d| d.event(seconds(), "Power source changed"));
+        }
+        self.note_power();
+    }
+
+    /// Remember when the power changed, for the relay to hear at once.
+    fn note_power(&mut self) {
+        let Some(power) = self.charger_read else {
+            return;
+        };
+        if self.power_log.note(power, utc()) {
+            self.report_due = true;
+            if let Some(nvs) = &self.maintenance
+                && nvs.set_str(POWER_LOG, &self.power_log.text()).is_err()
+            {
+                eprintln!("Charger: time of the change not saved");
+            }
+        }
+    }
+
+    /// Read the battery for the next report. A failed reading keeps the last one.
+    fn measure_battery(&mut self) {
+        if let Some(mv) = self.battery.read() {
+            self.device.with(|d| d.battery_mv = Some(mv));
         }
     }
 
@@ -839,6 +1012,8 @@ impl Controller {
     /// Returns what the greeting's answer meant, or `None` when no answer arrived.
     fn visit(&mut self) -> Option<link::Outcome> {
         self.refresh_power();
+        // This visit tells it.
+        self.report_due = false;
         let d = self.device.clone();
         let binding = d.with(|d| d.binding().cloned())?;
         let began = millis();
@@ -894,6 +1069,7 @@ impl Controller {
             self.remember_utc_offset(&answer);
             // Before content and firmware: a new image starts with the relay's settings already in place.
             self.take_settings(&mut link, &answer, before);
+            self.tell_power_times(&mut link);
         }
         remember_link(match outcome {
             link::Outcome::Known | link::Outcome::Enrolled => 1,
@@ -968,6 +1144,18 @@ impl Controller {
                     println!("Settings: report answered {outcome:?}");
                 }
             }
+        }
+    }
+
+    /// Tell the relay since when this display runs on battery and when the battery was last full. A relay of an earlier
+    /// version refuses the message, which is fine.
+    fn tell_power_times(&self, link: &mut ble::Link) {
+        use hopaganda_proto::link::{PowerTimes, Request as Ask, encode_request};
+        let times = self.power_log.times();
+        if times != PowerTimes::default()
+            && let Ok(message) = encode_request(&Ask::PowerTimes(times))
+        {
+            let _ = link.request(&message);
         }
     }
 
@@ -1390,7 +1578,6 @@ impl Controller {
         // refresh. A manual redraw still retries at once.
         RTC_LAST_REFRESH.store(clock(), Relaxed);
         RTC_MAGIC.store(RTC_VALID, Relaxed);
-        self.since_refresh = Some(0);
         match result {
             Ok(ms) => {
                 s.refresh_ms.store(ms as u32, Relaxed);
@@ -1446,6 +1633,7 @@ impl Controller {
             .map_err(|e| eprintln!("HTTP unavailable: {e}"))
             .ok();
         let started = seconds();
+        d.last_activity.store(started as u32, Relaxed);
         let mut shown_access = false;
         let mut green = false;
         let green_hint = if d.with(|r| r.binding().is_some()) {
@@ -1647,35 +1835,10 @@ impl Controller {
         next
     }
 
-    fn sleep(&mut self) -> ! {
-        self.refresh_power();
-        let (settings, external, button_only) = self.device.with(|d| {
-            let low = policy::low_battery(d.battery_mv, d.power);
-            (
-                d.settings(),
-                d.power.is_some_and(Power::external),
-                policy::button_wake_only(d.binding().is_some(), low),
-            )
-        });
-        let mut seconds = policy::sleep_seconds(
-            &settings,
-            external,
-            now_local(),
-            self.since_refresh,
-            self.abnormal_streak,
-            unsafe { sys::esp_random() },
-        );
-        if let Some(early) = self.follow_up(settings.checkin_s(external)) {
-            warnln!("Check-in: no content from the relay yet; trying again in {early} s");
-            seconds = seconds.min(u64::from(early));
-        }
-        if self.abnormal_streak > 0
-            && self.start != Start::Abnormal
-            && let Some(nvs) = &self.maintenance
-        {
-            // A cycle that began normally and reached sleep ends the abnormal streak.
-            let _ = nvs.remove("abnormal");
-        }
+    fn sleep(&mut self, seconds: u64) -> ! {
+        let button_only = self
+            .device
+            .with(|d| policy::button_wake_only(d.binding().is_some(), policy::low_battery(d.battery_mv, d.power)));
         // A held button would wake the device at once.
         let deadline = millis() + 15_000;
         while self.board.buttons().any() && millis() < deadline {

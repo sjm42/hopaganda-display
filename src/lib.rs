@@ -10,6 +10,7 @@ mod device;
 pub mod link;
 pub mod panel;
 pub mod policy;
+pub mod power;
 pub mod screens;
 mod settings;
 pub mod status;

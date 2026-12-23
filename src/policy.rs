@@ -200,6 +200,12 @@ pub fn plan(ctx: &Context<'_>) -> Plan {
     }
 }
 
+/// Whether to wait for the next check-in awake instead of in deep sleep: on external power, which cannot wake the display
+/// when it goes. `power` is a fresh reading. A crash loop sleeps, as its long pause must not depend on running code.
+pub fn waits_awake(power: Option<hopaganda_proto::link::Power>, abnormal_streak: u8) -> bool {
+    power.is_some_and(hopaganda_proto::link::Power::external) && abnormal_streak <= MAX_ABNORMAL_REDRAWS
+}
+
 /// Whether this wake also checks in with the relay, before any panel refresh in the plan. Explicit plans that own the
 /// radio or the panel for long, and crash loops, skip it.
 pub fn checks_in(ctx: &Context<'_>, plan: Plan) -> bool {
@@ -292,6 +298,19 @@ mod tests {
             low_battery: false,
             settings,
         }
+    }
+
+    #[test]
+    fn external_power_keeps_the_display_awake() {
+        use hopaganda_proto::link::Power;
+        for power in [Power::Charging, Power::Charged, Power::External] {
+            assert!(waits_awake(Some(power), 0) && waits_awake(Some(power), MAX_ABNORMAL_REDRAWS));
+            // A crash loop pauses in deep sleep.
+            assert!(!waits_awake(Some(power), MAX_ABNORMAL_REDRAWS + 1));
+        }
+        assert!(!waits_awake(Some(Power::Battery), 0));
+        // The charger does not answer.
+        assert!(!waits_awake(None, 0));
     }
 
     #[test]
