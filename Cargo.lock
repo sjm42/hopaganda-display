@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "hopaganda-proto"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "serde",
  "serde_json",
