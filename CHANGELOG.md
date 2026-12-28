@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1 (2026-12-27)
+
+- Dependency updates.
+
 ## 2.2.0 (2026-12-23)
 
 - **On USB power the display stays awake** between check-ins instead of going to deep sleep, with the radio idle. Buttons
